@@ -1,36 +1,28 @@
-# `deploy/` - deployment artifacts
+# `deploy/` — TrueNAS & Compose Deployment Reference
 
-Everything you need to run filex somewhere, grouped by target. The image is
-`ghcr.io/brf-tech/filex:vX.Y.Z` (multiarch amd64+arm64; `:latest` tracks the
-newest release). Full walkthroughs: [`docs/INSTALLATION.md`](../docs/INSTALLATION.md).
+All deployment manifests in this pruned `filex` v0.72.0 fork live under `deploy/compose/` (app-store templates `helm/`, `runtipi/`, `unraid/`, `portainer/`, `glama/`, and `casaos/` were archived outside the repository).
 
-| Directory / file | Target |
+## Available Compose Stacks
+
+| File | Purpose |
 |---|---|
-| [`compose/`](compose/) | Docker Compose — `docker-compose.truenas.yml` + `.env.truenas.example` (hardened multi-user SMB TrueNAS deployment with unused protocols/features disabled), `docker-compose.minimal.yml` (one container, SQLite), `docker-compose.full.yml` (Postgres + Redis + Caddy + opt-in profiles), and `docker-compose.multi-tenant.yml`. |
+| [`compose/docker-compose.truenas.yml`](compose/docker-compose.truenas.yml) | **Recommended TrueNAS stack:** Caddy-free, loopback/private-bound (`127.0.0.1:5212`), internal `filex-internal` bridge network, SSD `/data`, all unused protocols (`S3`, `DAV`, `SFTP`, `FTPS`, `NFS`, plugins, `coedit`) disabled. |
+| [`compose/.env.truenas.example`](compose/.env.truenas.example) | Template for TrueNAS environment variables, KEK ring (`FILEX_SECRET_KEYS`), `PUID`/`PGID`, and deferred TLS/HSTS/CSP rollout notes. |
+| [`compose/install-update-truenas.sh`](compose/install-update-truenas.sh) | Idempotent install/update helper: checks existing `filex.env`, `git` remote updates, and Docker image state; writes `0600` LF env file; gates rebuilds. |
+| [`compose/docker-compose.minimal.yml`](compose/docker-compose.minimal.yml) | Minimal single-container SQLite + local `/srv/files` stack. |
+| [`compose/docker-compose.full.yml`](compose/docker-compose.full.yml) | Full stack with PostgreSQL, Redis, bundled Caddy (`compose/Caddyfile`), and opt-in profiles (`drawio`, `versitygw`, `clamav`, `onlyoffice`). |
+| [`compose/docker-compose.multi-tenant.yml`](compose/docker-compose.multi-tenant.yml) | Multi-tenant stack with inline Caddy for on-demand TLS. |
 
-Each app-store directory has its own `README.md` with install steps and the
-required settings. Common to all of them:
+## TrueNAS Custom App YAML & `env_file` Wiring
 
-- **`FILEX_PUBLIC_URL`** - the only setting that must match your environment
-  (the URL users open; share links, emailed links + SSO redirects are built
-  from it). Left at its default, set it after the first sign-in under
-  *Admin → Settings → General → Public address* instead.
-- **First run** - with an empty user table filex creates `admin@local` with a
-  random password printed **once** in the logs (and saved to
-  `/data/.first-run.txt`), unless `FILEX_ADMIN_EMAIL`/`FILEX_ADMIN_PASSWORD`
-  preset it. ⚠ Those two are a first-boot seed: used only when the database
-  has no users yet; later changes are ignored, with a warning in the log
-  (reset with `filex admin random-password`).
-- **Volumes** - `/data` (DB, search index, thumbnail cache) and a files folder
-  (default `/srv/files`, seeded as the first storage when
-  `FILEX_DEFAULT_STORAGE_DRIVER=local`). Since 0.61 that storage uses live
-  watching: a file written into the folder without filex shows up when its
-  folder is opened, not at the next scan
-  ([STORAGE.md](../docs/STORAGE.md#which-mode-a-new-storage-gets)).
+When deploying via TrueNAS Custom App YAML with `/mnt/Server/Apps/data/sure:/data` and `/mnt/Server/medien/people:/mnt/media`:
 
-## Legacy files (example.com demo deploy)
+1. Generate/update `/mnt/Server/Apps/data/sure/filex.env` with `./deploy/compose/install-update-truenas.sh` (mode `0600`).
+2. Reference it via `env_file:` in your Custom App YAML.
+3. **Do NOT** re-declare `FILEX_SECRET_KEY: ${FILEX_SECRET_KEY:-}` or `FILEX_SECRET_KEYS: ${FILEX_SECRET_KEYS:-}` inside `environment:`, because Compose `environment:` shadows `env_file:` with empty strings.
 
-`demo-fm.example.com.compose.yml`, `Caddyfile.demo-fm.example.com`,
-`nginx.demo-fm.example.com.conf`, `keycloak-client-filex.json` and `.env.example`
-are the original demo-fm.example.com single-instance deploy artifacts - kept for
-that environment, not templates for new installs.
+## Common Operational Notes
+
+- **First-run admin credentials:** On an empty DB without `FILEX_ADMIN_EMAIL`/`FILEX_ADMIN_PASSWORD`, `filex` writes a one-time random password for `admin@local` to `/data/.first-run.txt` (`0600`) and prints it to stdout. Reset anytime with `filex admin random-password --email admin@local`.
+- **SSD-only `/data`:** Keep `/data` (SQLite DB, Bleve index, thumbnails, staged uploads, `filecache`) on SSD/NVMe. Never store filex metadata or manifest files on user/shared SMB datasets.
+- **Deep Architecture & Runbooks:** See [ARCHITECTURE-TRUENAS.md](ARCHITECTURE-TRUENAS.md).
