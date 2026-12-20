@@ -3,11 +3,16 @@
 ## Supported Storage Drivers
 
 `filex` retains 6 storage drivers under `backend/internal/storage/drivers/`:
-- **`smb`** — Recommended for multi-user TrueNAS datasets (e.g., `media/personA`, `media/personB`).
-- **`local`** — Host bind mounts (e.g., `/mnt/media`) with optional sentinel guards.
-- **`s3`**, **`webdav`**, **`sftp`**, **`ftp`** — Remote object/file protocols (`insecure_skip_host_key` defaults to `false` on `sftp`).
+- **`smb`** (`poll`, default `port: 445`) — Recommended for multi-user TrueNAS datasets (e.g., `media/personA`, `media/personB`); `per_user_auth: true` unlocks shared root.
+- **`local`** (`lazy`, `watch=true`) — Host bind mounts (e.g., `/mnt/media`) with optional sentinel guards and `lazy_fields` (`lazy_fill`: `background` | `on_open`, `lazy_max_watches`: `1024`, `lazy_watch_ttl`: `60`).
+- **`s3`** (`poll`, `presign=true`, `disable_presign=true` supported), **`webdav`** (`poll`, `attempt_timeout_s` default `30`), **`sftp`** (`poll`, `insecure_skip_host_key` defaults to `false`), **`ftp`** (`poll`).
 
-All secret fields inside `storages.config_json` are encrypted at rest by `sealstore` whenever `FILEX_SECRET_KEY` is configured.
+Common `scan_fields` across drivers: `scan_exclude` and `catalogue_repair` (`automatic` | `warn`). Sentinel guard fields on `local` and `smb`: `sentinel_path` and `require_sentinel`.
+
+Secret fields sealed at rest by `sealstore` (when `FILEX_SECRET_KEY` is configured) and never logged (`WrapRedact`):
+- `ftp`, `smb`, `webdav`: `password`
+- `s3`: `access_key`, `secret_key`
+- `sftp`: `password`, `private_key`
 
 ---
 

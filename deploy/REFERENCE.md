@@ -25,14 +25,23 @@ This document provides a complete technical reference for **filex v0.72.0** (har
 
 All storage backends implement the driver interface under `backend/internal/storage/` and are configured in `storages.config_json` (with secret fields encrypted at rest by `sealstore` when `FILEX_SECRET_KEY` is set):
 
-| Driver | Directory | Typical Use Case & Key Behavior |
+| Driver | Sync Mode & Capabilities | Key Config & Behavior |
 |---|---|---|
-| `smb` | `drivers/smb` | **Primary multi-user NAS driver.** Supports `per_user_auth: true` (ignores static `user`/`password`), optional `root` when `per_user_auth` is enabled (allowing share-root access), `knownDirs` per-session cache (30s TTL) to reduce `mkdirAll` stat amplification, `STATUS_ACCESS_DENIED` (`0xC0000022`) mapped to `ErrPermission` (`403`), and `sentinel_path`/`require_sentinel`. |
-| `local` | `drivers/local` | **Host bind-mount driver.** Requires a non-root `path`, keeps `follow_symlinks: false` by default, and supports `sentinel_path`/`require_sentinel`. When `require_sentinel: true` (or `sentinel_path` is set), `Init` skips `os.MkdirAll` and fails closed if the mount or sentinel file is missing. |
-| `s3` | `drivers/s3` | S3-compatible object storage (`bucket`, `prefix`, `region`, `endpoint`, `access_key`, `secret_key`, `path_style`, `disable_presign`). |
-| `webdav` | `drivers/webdav` | Remote WebDAV endpoints (`url`, `user`, `password`, `root`). |
-| `sftp` | `drivers/sftp` | SSH File Transfer (`host`, `port`, `user`, `password`/`private_key`/`key_path`, `root`, `known_hosts`/`host_key`; `insecure_skip_host_key` defaults to `false`). |
-| `ftp` | `drivers/ftp` | FTP/FTPS (`host`, `port`, `user`, `password`, `root`, `tls`, `passive`). |
+| `smb` | `poll` | **Primary multi-user NAS driver.** Default `port: 445`. `per_user_auth: true` unlocks shared root (`root` optional) and ignores static `user`/`password`. Caches `knownDirs` (30s TTL) per session; maps `STATUS_ACCESS_DENIED` (`0xC0000022`) to `ErrPermission` (`403`). Supports `sentinel_path` and `require_sentinel`. |
+| `local` | `lazy` (`watch=true`) | **Host bind-mount driver.** Requires non-root `path`, keeps `follow_symlinks: false` by default, and supports `sentinel_path` and `require_sentinel`. When `require_sentinel: true` (or `sentinel_path` is set), `Init` skips `os.MkdirAll` and fails closed if the mount or sentinel file is missing. |
+| `s3` | `poll` (`presign=true`, `disable_presign=true` supported) | S3-compatible object storage (`bucket`, `prefix`, `region`, `endpoint`, `access_key`, `secret_key`, `path_style`, `disable_presign`). |
+| `webdav` | `poll` (`attempt_timeout_s` default `30`) | Remote WebDAV endpoints (`url`, `user`, `password`, `root`, `attempt_timeout_s`). |
+| `sftp` | `poll` | SSH File Transfer (`host`, `port`, `user`, `password`/`private_key`/`key_path`, `root`, `known_hosts`/`host_key`; `insecure_skip_host_key` defaults to `false`). |
+| `ftp` | `poll` | FTP/FTPS (`host`, `port`, `user`, `password`, `root`, `tls`, `passive`). |
+
+### Common Scan, Lazy & Secret Schema Contract
+- **Common `scan_fields`:** `scan_exclude` (glob patterns per line) and `catalogue_repair` (`automatic` | `warn`).
+- **Local `lazy_fields`:** `lazy_fill` (`background` | `on_open`), `lazy_max_watches` (default `1024`), and `lazy_watch_ttl` (default `60`).
+- **Sentinel guard fields (`local` & `smb`):** `sentinel_path` and `require_sentinel`.
+- **Sealed & never-logged secret fields (`sealstore` + `WrapRedact`):**
+  - `ftp`, `smb`, `webdav`: `password`
+  - `s3`: `access_key`, `secret_key`
+  - `sftp`: `password`, `private_key`
 
 ### ZFS & Mount Sentinel Guards
 Before `local.Driver.Init`, polling sync (`poll.go`), lazy reconcile (`lazy.go`), folder rescan (`rescan.go`), delete (`vfDelete`), or trash purge (`purgeOne`) mutates state, `storage.CheckSentinel` verifies `sentinel_path` via `drv.Stat`. If the sentinel file is missing (for example, an encrypted ZFS dataset is locked or unmounted), the operation aborts immediately with `ErrSentinelMissing` (`HTTP 503 sentinel_missing`), preventing false tombstones or empty-directory creation.
