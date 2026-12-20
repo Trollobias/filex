@@ -1,28 +1,23 @@
-# `deploy/` — TrueNAS & Compose Deployment Reference
+# `deploy/` — Deployment Manifests & Guides
 
-All deployment manifests in this pruned `filex` v0.72.0 fork live under `deploy/compose/` (app-store templates `helm/`, `runtipi/`, `unraid/`, `portainer/`, `glama/`, and `casaos/` were archived outside the repository).
+All deployment manifests in this pruned `filex` v0.72.0 repository live under `deploy/compose/`.
 
-## Available Compose Stacks
+## Available Compose Stacks & Helpers
 
 | File | Purpose |
 |---|---|
-| [`compose/docker-compose.truenas.yml`](compose/docker-compose.truenas.yml) | **Recommended TrueNAS stack:** Caddy-free, loopback/private-bound (`127.0.0.1:5212`), internal `filex-internal` bridge network, SSD `/data`, all unused protocols (`S3`, `DAV`, `SFTP`, `FTPS`, `NFS`, plugins, `coedit`) disabled. |
-| [`compose/.env.truenas.example`](compose/.env.truenas.example) | Template for TrueNAS environment variables, KEK ring (`FILEX_SECRET_KEYS`), `PUID`/`PGID`, and deferred TLS/HSTS/CSP rollout notes. |
+| [`compose/docker-compose.truenas.yml`](compose/docker-compose.truenas.yml) | **Hardened single-container stack:** loopback/private-bound (`127.0.0.1:5212`), `filex-internal` bridge network, SSD `/data`, unused protocols (`S3`, `DAV`, `SFTP`, `FTPS`, `NFS`, plugins, `coedit`) disabled, no bundled proxy. |
+| [`compose/.env.truenas.example`](compose/.env.truenas.example) | Environment template for `FILEX_SECRET_KEYS`, `PUID`/`PGID`, `FILEX_PUBLIC_URL`, `FILEX_TRUSTED_PROXIES`, and staged TLS/HSTS/CSP notes. |
 | [`compose/install-update-truenas.sh`](compose/install-update-truenas.sh) | Idempotent install/update helper: checks existing `filex.env`, `git` remote updates, and Docker image state; writes `0600` LF env file; gates rebuilds. |
 | [`compose/docker-compose.minimal.yml`](compose/docker-compose.minimal.yml) | Minimal single-container SQLite + local `/srv/files` stack. |
 | [`compose/docker-compose.full.yml`](compose/docker-compose.full.yml) | Full stack with PostgreSQL, Redis, bundled Caddy (`compose/Caddyfile`), and opt-in profiles (`drawio`, `versitygw`, `clamav`, `onlyoffice`). |
 | [`compose/docker-compose.multi-tenant.yml`](compose/docker-compose.multi-tenant.yml) | Multi-tenant stack with inline Caddy for on-demand TLS. |
 
-## TrueNAS Custom App YAML & `env_file` Wiring
+## Documentation & Guides
 
-When deploying via TrueNAS Custom App YAML with `/mnt/Server/Apps/data/sure:/data` and `/mnt/Server/medien/people:/mnt/media`:
-
-1. Generate/update `/mnt/Server/Apps/data/sure/filex.env` with `./deploy/compose/install-update-truenas.sh` (mode `0600`).
-2. Reference it via `env_file:` in your Custom App YAML.
-3. **Do NOT** re-declare `FILEX_SECRET_KEY: ${FILEX_SECRET_KEY:-}` or `FILEX_SECRET_KEYS: ${FILEX_SECRET_KEYS:-}` inside `environment:`, because Compose `environment:` shadows `env_file:` with empty strings.
-
-## Common Operational Notes
-
-- **First-run admin credentials:** On an empty DB without `FILEX_ADMIN_EMAIL`/`FILEX_ADMIN_PASSWORD`, `filex` writes a one-time random password for `admin@local` to `/data/.first-run.txt` (`0600`) and prints it to stdout. Reset anytime with `filex admin random-password --email admin@local`.
-- **SSD-only `/data`:** Keep `/data` (SQLite DB, Bleve index, thumbnails, staged uploads, `filecache`) on SSD/NVMe. Never store filex metadata or manifest files on user/shared SMB datasets.
-- **Deep Architecture & Runbooks:** See [ARCHITECTURE-TRUENAS.md](ARCHITECTURE-TRUENAS.md).
+- **[Software & Architecture Reference](REFERENCE.md)**
+- **[01 — Quick Start, Install Script & Environment Variables](guides/01-quickstart-and-install.md)**
+- **[02 — Standalone Docker & Compose Deployments](guides/02-standalone-and-compose.md)**
+- **[03 — NAS Mounts, Per-User SMB, ACLs & Sentinel Guards](guides/03-nas-and-smb.md)**
+- **[04 — WireGuard VPN, Reverse Proxies, Cookies & TLS/HSTS/CSP](guides/04-reverse-proxy-and-vpn.md)**
+- **[05 — Operations, Key Rotation, Backups & Troubleshooting](guides/05-operations-and-troubleshooting.md)**
