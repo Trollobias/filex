@@ -21,16 +21,20 @@ services:
     security_opt:
       - no-new-privileges:true
     ports:
-      # Bind to loopback when fronted by a local reverse proxy (Caddy/Nginx/Traefik).
-      # Only expose on a LAN/WireGuard interface directly if terminating TLS there.
+      # Bind to loopback (or a private LAN/WireGuard interface) — no bundled reverse proxy.
+      # TLS termination, HSTS, and strict CSP are deferred to an external proxy (see .env.truenas.example).
       - "${FILEX_BIND_ADDR:-127.0.0.1:5212}:5212"
+    networks:
+      - filex-internal
     environment:
       # Run as non-root TrueNAS dataset UID/GID (set to your app user's IDs).
       PUID: "${PUID:-568}"
       PGID: "${PGID:-568}"
 
       # Public origin and reverse-proxy trust (CIDR list; avoid broad LAN trust).
-      FILEX_PUBLIC_URL: "${FILEX_PUBLIC_URL:?set FILEX_PUBLIC_URL to your https:// origin}"
+      # Use http://127.0.0.1:5212 (or your private WireGuard/LAN URL) while TLS is deferred;
+      # switch to https://... once a TLS-terminating reverse proxy fronts this container.
+      FILEX_PUBLIC_URL: "${FILEX_PUBLIC_URL:?set FILEX_PUBLIC_URL (http:// private/loopback or https:// behind a proxy)}"
       FILEX_TRUSTED_PROXIES: "${FILEX_TRUSTED_PROXIES:-loopback}"
       FILEX_FRAME_ANCESTORS: "${FILEX_FRAME_ANCESTORS:-}"
 
@@ -72,3 +76,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+networks:
+  filex-internal:
+    driver: bridge
