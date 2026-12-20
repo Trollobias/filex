@@ -95,9 +95,71 @@ func SealAtRest(ctx context.Context, pool *sql.DB, dialect string, box *secretbo
 		_, plainSeal, ok := pageSealed(s)
 		return ok && plainSeal
 	})
+	if n, serr := sealStorageConfigsAtRest(ctx, pool, ph, box, &waiting); serr != nil {
+		add("storages.config_json", n, serr)
+	} else {
+		add("storages.config_json", n, nil)
+	}
 	if waiting > 0 {
 		slog.Warn("secrets in the database are kept in the clear because FILEX_SECRET_KEY is not set; they keep working, and the first start with the key seals them - docs/CONFIGURATION.md#the-secret-key",
 			slog.Int("count", waiting))
 	}
 	return done, errors.Join(errs...)
+}
+
+func sealStorageConfigsAtRest(ctx context.Context, pool *sql.DB, ph func(string) string, box *secretbox.Box, waiting *int) (int, error) {
+	if pool == nil {
+		return 0, nil
+	}
+	rows, err := pool.QueryContext(ctx, "SELECT id, driver, config_json FROM storages")
+	if err != nil {
+		return 0, nil
+	}
+	defer rows.Close()
+	type item struct {
+		id     int64
+		driver string
+		raw    string
+	}
+	var items []item
+	for rows.Next() {
+		var it item
+		if err := rows.Scan(&it.id, &it.driver, &it.raw); err != nil {
+			continue
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	s := New(nil, box)
+	updated := 0
+	var errs []error
+	updateSQL := "UPDATE storages SET config_json = ? WHERE id = ? AND config_json = ?"
+	if ph != nil {
+		updateSQL = ph(updateSQL)
+	}
+	for _, it := range items {
+		if !box.Enabled() {
+			_, changed, _ := s.sealStorageConfigCheck(it.driver, []byte(it.raw))
+			if changed {
+				*waiting++
+			}
+			continue
+		}
+		sealed, changed, serr := s.sealStorageConfig(it.driver, []byte(it.raw))
+		if serr != nil {
+			errs = append(errs, fmt.Errorf("storages.config_json[%d]: %w", it.id, serr))
+			continue
+		}
+		if !changed {
+			continue
+		}
+		if _, uerr := pool.ExecContext(ctx, updateSQL, string(sealed), it.id, it.raw); uerr != nil {
+			errs = append(errs, fmt.Errorf("storages.config_json[%d]: update: %w", it.id, uerr))
+			continue
+		}
+		updated++
+	}
+	return updated, errors.Join(errs...)
 }

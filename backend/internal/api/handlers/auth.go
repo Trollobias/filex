@@ -20,12 +20,15 @@ import (
 	"github.com/brf-tech/filex/backend/internal/authsetup"
 	"github.com/brf-tech/filex/backend/internal/basepath"
 	"github.com/brf-tech/filex/backend/internal/captcha"
+	"github.com/brf-tech/filex/backend/internal/clientip"
 	"github.com/brf-tech/filex/backend/internal/db"
 	"github.com/brf-tech/filex/backend/internal/loginguard"
 	"github.com/brf-tech/filex/backend/internal/model"
 	"github.com/brf-tech/filex/backend/internal/returnto"
 	"github.com/brf-tech/filex/backend/internal/sealstore"
+	"github.com/brf-tech/filex/backend/internal/smbvault"
 	"github.com/brf-tech/filex/backend/internal/srvtext"
+	"github.com/brf-tech/filex/backend/internal/storage/drivers/smb"
 	"github.com/brf-tech/filex/backend/internal/tenant"
 	"github.com/brf-tech/filex/backend/internal/tenanturl"
 )
@@ -82,6 +85,13 @@ type Auth struct {
 	// returnto): where an SSO start's `return_to` may lead (sso_return.go).
 	// Nil or empty: nowhere outside filex.
 	ReturnOrigins *returnto.Origins
+	// SMBSessions holds volatile encrypted session-RAM credentials for
+	// local/LDAP logins (never OIDC), zeroized on logout/TTL/shutdown.
+	SMBSessions *smbvault.SessionCache
+	// SMBPool holds isolated per-user SMB sessions evicted on logout.
+	SMBPool *smb.Pool
+	// DirCache holds per-user TTL directory/access caches invalidated on logout.
+	DirCache *DirCache
 
 	// The rounds whose return is bound to their state (sso_return.go), and
 	// the bucket that keeps a stranger from filling the audit log with
@@ -314,6 +324,19 @@ func (h *Auth) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.openSession(w, r, user, token)
+	if h.SMBSessions != nil {
+		method := smbvault.AuthMethodLocal
+		if user.AuthDirectory != "" {
+			method = smbvault.AuthMethodLDAP
+		}
+		uname := strings.TrimSpace(user.Username)
+		if uname == "" {
+			uname = strings.TrimSpace(req.Email)
+		}
+		pw := []byte(req.Password)
+		_ = h.SMBSessions.Put(token, user.ID, uname, pw, method, authlocal.SessionTTL)
+		clear(pw)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":  user,
 		"token": token,
@@ -598,6 +621,25 @@ func (h *Auth) Logout(w http.ResponseWriter, r *http.Request) {
 		if u := h.idpLogoutURL(w, r, c.Value); u != "" {
 			out["logout_url"] = u
 		}
+		if h.SMBSessions != nil {
+			h.SMBSessions.Delete(c.Value)
+		}
+		if h.SMBPool != nil || h.DirCache != nil {
+			var uid int64
+			if u := auth.UserFrom(r.Context()); u != nil {
+				uid = u.ID
+			} else if sess, serr := h.Store.GetSessionByToken(r.Context(), c.Value); serr == nil && sess != nil {
+				uid = sess.UserID
+			}
+			if uid > 0 {
+				if h.SMBPool != nil {
+					h.SMBPool.EvictUser(uid)
+				}
+				if h.DirCache != nil {
+					h.DirCache.InvalidateUser(uid)
+				}
+			}
+		}
 		_ = h.Store.DeleteSession(r.Context(), c.Value)
 	}
 	h.clearSessionCookie(w, r)
@@ -760,6 +802,9 @@ func (h *Auth) OIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.openSession(w, r, usr, token)
+	if h.SMBSessions != nil {
+		_ = h.SMBSessions.Put(token, usr.ID, usr.Username, nil, smbvault.AuthMethodOIDC, authlocal.SessionTTL)
+	}
 	// Land on the panel via a 200 HTML bounce rather than a 302. A
 	// TLS-terminating CDN (Cloudflare, measured live) strips a Domain-scoped
 	// Set-Cookie from a 3xx response but keeps it on a 200 — so a 302 here
@@ -918,7 +963,7 @@ func (h *Auth) setSessionCookie(w http.ResponseWriter, r *http.Request, token st
 		Path:     basepath.CookiePath(r.Context()),
 		Domain:   h.cookieDomain(r),
 		HttpOnly: true,
-		Secure:   requestIsHTTPS(r),
+		Secure:   h.requestIsHTTPS(r),
 		SameSite: http.SameSiteLaxMode,
 		Expires:  time.Now().Add(authlocal.SessionTTL),
 	})
@@ -931,18 +976,26 @@ func (h *Auth) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 		Path:     basepath.CookiePath(r.Context()),
 		Domain:   h.cookieDomain(r),
 		HttpOnly: true,
-		Secure:   requestIsHTTPS(r),
+		Secure:   h.requestIsHTTPS(r),
+		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
 }
 
-// requestIsHTTPS reports whether the client reached filex over TLS — either
-// directly (r.TLS) or, far more commonly, through a TLS-terminating reverse
-// proxy that forwards X-Forwarded-Proto. Behind such a proxy r.TLS is nil, so
-// without the header check the session cookie would never be marked Secure on
-// an HTTPS site. A Secure session cookie is both correct hardening and, on a
-// cross-subdomain (Domain-scoped) cookie, what keeps Chrome's schemeful
-// same-site rules from dropping it during the OIDC redirect chain.
+// requestIsHTTPS reports whether the client reached filex over TLS — directly
+// (r.TLS), on an https:// PublicURL deployment, or via X-Forwarded-Proto: https
+// from a configured trusted proxy (never from an untrusted peer).
+func (h *Auth) requestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if h != nil && strings.HasPrefix(strings.ToLower(strings.TrimSpace(h.PublicURL)), "https://") {
+		return true
+	}
+	return clientip.PeerTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// requestIsHTTPS stays available for package-level callers within handlers.
 func requestIsHTTPS(r *http.Request) bool {
-	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+	return r.TLS != nil || (clientip.PeerTrusted(r) && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"))
 }

@@ -224,3 +224,20 @@ func TestOpenFraming_KeepsAPagesPolicyWithoutFrameAncestors(t *testing.T) {
 	page(true, own).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 	assert.Equal(t, own, rec.Result().Header.Get("Content-Security-Policy"))
 }
+
+func TestStripsServerAndXPoweredByHeaders(t *testing.T) {
+	for name, ct := range map[string]string{
+		"json": "application/json",
+		"html": "text/html; charset=utf-8",
+		"bin":  "application/octet-stream",
+	} {
+		res := serve(t, nil, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Server", "filex/0.72.0")
+			w.Header().Set("X-Powered-By", "Go")
+			w.WriteHeader(http.StatusOK)
+		})
+		assert.Empty(t, res.Header.Get("Server"), name)
+		assert.Empty(t, res.Header.Get("X-Powered-By"), name)
+	}
+}

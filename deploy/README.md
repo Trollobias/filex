@@ -6,13 +6,7 @@ newest release). Full walkthroughs: [`docs/INSTALLATION.md`](../docs/INSTALLATIO
 
 | Directory / file | Target |
 |---|---|
-| [`compose/`](compose/) | Docker Compose - `docker-compose.minimal.yml` (one container, SQLite) and `docker-compose.full.yml` (Postgres + Redis + Caddy + opt-in draw.io / S3 server (Versity S3 Gateway) / ClamAV, and an optional ONLYOFFICE Document Server behind the `onlyoffice` profile, pinned to a tested version), plus a multi-tenant variant, and `docker-compose.filex-watch.yml` for the machine that owns a storage's disk when that is not the filex machine ([filex-watch](../docs/FILEX-WATCH.md)). Office documents need no container: install the [Office editor app](../docs/ONLYOFFICE.md#the-office-editor-app). |
-| [`helm/filex/`](helm/filex/) | Kubernetes Helm chart (PVC + Ingress; optional bundled Postgres/Redis/S3 server, optional wiring to an ONLYOFFICE Document Server you run; a key for every OIDC, LDAP and header-proxy setting). Published with every release: `helm repo add brf-tech https://helm.brf.sh`, then `helm install filex brf-tech/filex` (or `oci://ghcr.io/brf-tech/charts/filex`). The bundled PostgreSQL startup probe allows 15 minutes for crash recovery by default; slow-storage deployments can tune `postgresql.startupProbeTimeoutSeconds` and `postgresql.startupFailureThreshold`. Updates use `Recreate` by default; `updateStrategy.type=RollingUpdate` keeps the old pod serving until the new one is ready, and the chart takes it only with PostgreSQL or MySQL and a `/data` two pods can use ([Rolling updates](../docs/INSTALLATION.md#kubernetes-helm)). `clamav.enabled=true` runs ClamAV with the release. |
-| [`casaos/`](casaos/) | CasaOS / ZimaOS compose with the `x-casaos` store extension (app id `sh.filex.filex`). |
-| [`runtipi/filex/`](runtipi/filex/) | Runtipi app package (`config.json` + dynamic `docker-compose.json`). |
-| [`unraid/filex.xml`](unraid/) | Unraid Community Applications template, published from [BRF-Tech/unraid-templates](https://github.com/BRF-Tech/unraid-templates). |
-| [`portainer/template.json`](portainer/) | Portainer App Templates (v3) definition. |
-| [`glama/`](glama/) | The build behind the [Glama](https://glama.ai/mcp/servers/BRF-Tech/filex) MCP directory listing: a throwaway filex in the image and a stdio bridge to its MCP endpoint, so Glama can start it and list its tools. |
+| [`compose/`](compose/) | Docker Compose — `docker-compose.truenas.yml` + `.env.truenas.example` (hardened multi-user SMB TrueNAS deployment with unused protocols/features disabled), `docker-compose.minimal.yml` (one container, SQLite), `docker-compose.full.yml` (Postgres + Redis + Caddy + opt-in profiles), and `docker-compose.multi-tenant.yml`. |
 
 Each app-store directory has its own `README.md` with install steps and the
 required settings. Common to all of them:

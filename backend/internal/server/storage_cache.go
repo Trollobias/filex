@@ -13,6 +13,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/db"
 	"github.com/brf-tech/filex/backend/internal/replica"
 	"github.com/brf-tech/filex/backend/internal/storage"
+	"github.com/brf-tech/filex/backend/internal/storage/drivers/smb"
 )
 
 // storageCache is the storage resolver behind every API handler, the ops
@@ -46,8 +47,20 @@ type storageCache struct {
 	// open builds and initialises a driver (tests replace it).
 	open func(ctx context.Context, driver string, configJSON []byte) (storage.Driver, error)
 
+	// Per-user SMB pool and credential resolver shared across SMB storages.
+	smbPool     *smb.Pool
+	smbResolver smb.CredentialResolver
+
 	mu      sync.RWMutex
 	entries map[int64]cacheEntry
+}
+
+// attachSMB wires the isolated per-user SMB pool and credential resolver.
+func (c *storageCache) attachSMB(pool *smb.Pool, res smb.CredentialResolver) {
+	c.mu.Lock()
+	c.smbPool = pool
+	c.smbResolver = res
+	c.mu.Unlock()
 }
 
 // cacheEntry is a storage's live driver and the target its wrapper fans out
@@ -127,6 +140,12 @@ func (c *storageCache) build(id int64) (cacheEntry, error) {
 	if err != nil {
 		return cacheEntry{}, err
 	}
+	if sd, ok := primary.(*smb.Driver); ok && sd.IsPerUserAuth() {
+		c.mu.RLock()
+		pool, res := c.smbPool, c.smbResolver
+		c.mu.RUnlock()
+		sd.AttachPerUser(id, pool, res)
+	}
 	if st.ReplicaTargetID == nil {
 		return cacheEntry{drv: primary}, nil
 	}
@@ -191,7 +210,11 @@ func (c *storageCache) forget(id int64) {
 	c.mu.Lock()
 	e, ok := c.entries[id]
 	delete(c.entries, id)
+	pool := c.smbPool
 	c.mu.Unlock()
+	if pool != nil {
+		pool.EvictStorage(id)
+	}
 	if !ok {
 		return
 	}
@@ -243,6 +266,7 @@ func (c *storageCache) Replicated(ctx context.Context, storageID int64) (replica
 // flight - at shutdown, before the database they record into is closed.
 func (c *storageCache) stopAll(grace time.Duration) {
 	c.mu.RLock()
+	pool := c.smbPool
 	var wrappers []*storage.ReplicatedDriver
 	for _, e := range c.entries {
 		if rd, ok := storage.AsReplicated(e.drv); ok {
@@ -250,6 +274,9 @@ func (c *storageCache) stopAll(grace time.Duration) {
 		}
 	}
 	c.mu.RUnlock()
+	if pool != nil {
+		pool.CloseAll()
+	}
 	if len(wrappers) == 0 {
 		return
 	}

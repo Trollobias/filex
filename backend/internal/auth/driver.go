@@ -82,3 +82,35 @@ func UserFrom(ctx context.Context) *model.User {
 	v, _ := ctx.Value(userCtxKey{}).(*model.User)
 	return v
 }
+
+type sessionTokenCtxKey struct{}
+type authMethodCtxKey struct{}
+
+// WithSessionToken attaches the active session token to ctx (never logged).
+func WithSessionToken(ctx context.Context, token string) context.Context {
+	if token == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, sessionTokenCtxKey{}, token)
+}
+
+// SessionTokenFrom returns the active session token from ctx, "" if absent.
+func SessionTokenFrom(ctx context.Context) string {
+	v, _ := ctx.Value(sessionTokenCtxKey{}).(string)
+	return v
+}
+
+// WithAuthMethod attaches the authentication method ("local", "ldap", "oidc").
+func WithAuthMethod(ctx context.Context, method string) context.Context {
+	if method == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, authMethodCtxKey{}, method)
+}
+
+// AuthMethodFrom returns the authentication method from ctx, "" if absent.
+func AuthMethodFrom(ctx context.Context) string {
+	v, _ := ctx.Value(authMethodCtxKey{}).(string)
+	return v
+}
+

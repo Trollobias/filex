@@ -494,13 +494,35 @@ func (a *Archive) inspectArchive(ctx context.Context, archivePath string, req ar
 			files++
 		}
 	}
+	maxEntries := defaultArchiveMaxEntries
+	maxExpanded := uint64(defaultArchiveMaxExpandedBytes)
 	if a.Engine != nil {
 		policy := a.Engine.Policy(ctx)
-		if len(zr.File) > policy.MaxEntries || expanded > uint64(policy.MaxExpandedBytes) {
-			return archiveExtractPlan{}, fmt.Errorf("%w: extraction limit exceeded", archivecli.ErrLimits)
+		if policy.MaxEntries > 0 {
+			maxEntries = policy.MaxEntries
+		}
+		if policy.MaxExpandedBytes > 0 {
+			maxExpanded = uint64(policy.MaxExpandedBytes)
 		}
 	}
+	if len(zr.File) > maxEntries || expanded > maxExpanded {
+		return archiveExtractPlan{}, fmt.Errorf("%w: extraction limit exceeded", archivecli.ErrLimits)
+	}
 	return archiveExtractPlan{files: files}, nil
+}
+
+const (
+	defaultArchiveMaxEntries       = 10000
+	defaultArchiveMaxExpandedBytes = int64(4) << 30 // 4 GiB
+)
+
+func (a *Archive) maxExpandedBytes(ctx context.Context) int64 {
+	if a.Engine != nil {
+		if p := a.Engine.Policy(ctx); p.MaxExpandedBytes > 0 {
+			return p.MaxExpandedBytes
+		}
+	}
+	return defaultArchiveMaxExpandedBytes
 }
 
 func archiveEntriesEncrypted(entries []archivecli.Entry) bool {
@@ -558,6 +580,8 @@ type landing struct {
 	req      archiveRequest
 	drv      storage.Driver
 	writer   storage.Writer
+	maxBytes int64
+	written  int64
 	mkdirer  storage.Mkdirer
 	st       *model.Storage
 	sy       *protocolsync.Syncer
@@ -595,7 +619,8 @@ type landing struct {
 func (a *Archive) newLanding(ctx context.Context, req archiveRequest, drv storage.Driver, writer storage.Writer, progress func(int)) *landing {
 	l := &landing{
 		a: a, ctx: ctx, req: req, drv: drv, writer: writer,
-		st: a.storageRow(ctx, req.StorageID), sy: a.sync(),
+		maxBytes: a.maxExpandedBytes(ctx),
+		st:       a.storageRow(ctx, req.StorageID), sy: a.sync(),
 		progress: progress, keys: make([]string, 0),
 	}
 	l.mkdirer, _ = drv.(storage.Mkdirer)
@@ -735,8 +760,27 @@ func (l *landing) file(name string, size int64, open func() (io.ReadCloser, erro
 		slog.Warn("archive: member open", slog.String("name", name), slog.String("err", err.Error()))
 		return nil
 	}
-	err = l.writer.Write(l.ctx, target, &contextReader{ctx: l.ctx, reader: rc}, size)
+	remaining := l.maxBytes - l.written
+	if l.maxBytes > 0 && remaining <= 0 {
+		_ = rc.Close()
+		return fmt.Errorf("%w: extraction limit exceeded", archivecli.ErrLimits)
+	}
+	var reader io.Reader = &contextReader{ctx: l.ctx, reader: rc}
+	var limiter *limitedCountingReader
+	if l.maxBytes > 0 {
+		limiter = &limitedCountingReader{r: reader, limit: remaining}
+		reader = limiter
+	}
+	err = l.writer.Write(l.ctx, target, reader, size)
 	_ = rc.Close()
+	if limiter != nil {
+		if limiter.exceeded || errors.Is(err, archivecli.ErrLimits) {
+			removeIncomplete(l.ctx, l.drv, target, existed)
+			return fmt.Errorf("%w: extraction limit exceeded", archivecli.ErrLimits)
+		}
+		l.written += limiter.n
+		size = limiter.n
+	}
 	if err != nil {
 		if l.ctx.Err() != nil {
 			removeIncomplete(l.ctx, l.drv, target, existed)
@@ -754,6 +798,31 @@ func (l *landing) file(name string, size int64, open func() (io.ReadCloser, erro
 	l.keys = append(l.keys, target)
 	l.progress(len(l.keys))
 	return nil
+}
+
+type limitedCountingReader struct {
+	r        io.Reader
+	limit    int64
+	n        int64
+	exceeded bool
+}
+
+func (l *limitedCountingReader) Read(p []byte) (int, error) {
+	if l.n > l.limit {
+		l.exceeded = true
+		return 0, archivecli.ErrLimits
+	}
+	maxRead := l.limit - l.n + 1
+	if int64(len(p)) > maxRead {
+		p = p[:maxRead]
+	}
+	nr, err := l.r.Read(p)
+	l.n += int64(nr)
+	if l.n > l.limit {
+		l.exceeded = true
+		return 0, archivecli.ErrLimits
+	}
+	return nr, err
 }
 
 func (l *landing) result() map[string]any {

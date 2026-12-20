@@ -1,6 +1,3 @@
 packages:
   - "packages/*"
   - "web"
-  - "desktop"
-  - "e2e"
-  - "docs-site"

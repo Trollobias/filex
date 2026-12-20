@@ -254,6 +254,8 @@ func (w *writer) decide() {
 	}
 	w.decided = true
 	h := w.Header()
+	h.Del("Server")
+	h.Del("X-Powered-By")
 	if !isHTML(h.Get("Content-Type")) {
 		return
 	}

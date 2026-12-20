@@ -43,6 +43,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/db"
 	"github.com/brf-tech/filex/backend/internal/model"
 	"github.com/brf-tech/filex/backend/internal/secretbox"
+	"github.com/brf-tech/filex/backend/internal/storage"
 )
 
 // The additional data each kind of secret is sealed with: a value copied into
@@ -390,4 +391,168 @@ func recoveryJSON(raw string) (string, bool) {
 		return raw, false
 	}
 	return string(out), true
+}
+
+// ── storages.config_json secrets ─────────────────────────────────────
+
+func storageSecretAAD(driver, key string) string {
+	return "storages.config_json:" + driver + ":" + key
+}
+
+// sealStorageConfigCheck reports whether raw contains any plaintext secret
+// field that would be sealed if a key were enabled.
+func (s *Store) sealStorageConfigCheck(driver string, raw json.RawMessage) (json.RawMessage, bool, error) {
+	if len(raw) == 0 {
+		return raw, false, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return raw, false, nil
+	}
+	for k, v := range cfg {
+		str, ok := v.(string)
+		if !ok || str == "" || str == storage.SecretMask || secretbox.IsSealed(str) {
+			continue
+		}
+		if storage.IsSecretField(driver, k) {
+			return raw, true, nil
+		}
+	}
+	return raw, false, nil
+}
+
+func (s *Store) sealStorageConfig(driver string, raw json.RawMessage) (json.RawMessage, bool, error) {
+	if len(raw) == 0 || !s.box.Enabled() {
+		return raw, false, nil
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return raw, false, nil
+	}
+	changed := false
+	for k, v := range cfg {
+		str, ok := v.(string)
+		if !ok || str == "" || str == storage.SecretMask || secretbox.IsSealed(str) {
+			continue
+		}
+		if !storage.IsSecretField(driver, k) {
+			continue
+		}
+		sealed, err := s.box.SealFor(str, storageSecretAAD(driver, k))
+		if err != nil {
+			return raw, false, err
+		}
+		cfg[k] = sealed
+		changed = true
+	}
+	if !changed {
+		return raw, false, nil
+	}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return raw, false, err
+	}
+	return out, true, nil
+}
+
+func (s *Store) openStorageConfig(driver string, raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return raw
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return raw
+	}
+	changed := false
+	for k, v := range cfg {
+		str, ok := v.(string)
+		if !ok || !secretbox.IsSealed(str) {
+			continue
+		}
+		if !storage.IsSecretField(driver, k) {
+			continue
+		}
+		cfg[k] = s.open(str, storageSecretAAD(driver, k))
+		changed = true
+	}
+	if !changed {
+		return raw
+	}
+	out, err := json.Marshal(cfg)
+	if err != nil {
+		return raw
+	}
+	return out
+}
+
+func (s *Store) sealedStorage(st *model.Storage) (*model.Storage, error) {
+	if st == nil {
+		return nil, nil
+	}
+	cp := *st
+	cp.ConfigJSON = append(json.RawMessage(nil), st.ConfigJSON...)
+	sealed, changed, err := s.sealStorageConfig(cp.Driver, cp.ConfigJSON)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		cp.ConfigJSON = sealed
+	}
+	return &cp, nil
+}
+
+func (s *Store) openStorage(st *model.Storage) *model.Storage {
+	if st == nil {
+		return nil
+	}
+	st.ConfigJSON = s.openStorageConfig(st.Driver, st.ConfigJSON)
+	return st
+}
+
+func (s *Store) CreateStorage(ctx context.Context, st *model.Storage) (*model.Storage, error) {
+	cp, err := s.sealedStorage(st)
+	if err != nil {
+		return nil, err
+	}
+	out, err := s.Store.CreateStorage(ctx, cp)
+	return s.openStorage(out), err
+}
+
+func (s *Store) UpdateStorage(ctx context.Context, st *model.Storage) error {
+	cp, err := s.sealedStorage(st)
+	if err != nil {
+		return err
+	}
+	return s.Store.UpdateStorage(ctx, cp)
+}
+
+func (s *Store) GetStorage(ctx context.Context, id int64) (*model.Storage, error) {
+	st, err := s.Store.GetStorage(ctx, id)
+	return s.openStorage(st), err
+}
+
+func (s *Store) GetStorageByName(ctx context.Context, name string) (*model.Storage, error) {
+	st, err := s.Store.GetStorageByName(ctx, name)
+	return s.openStorage(st), err
+}
+
+func (s *Store) GetStorageByUID(ctx context.Context, uid string) (*model.Storage, error) {
+	st, err := s.Store.GetStorageByUID(ctx, uid)
+	return s.openStorage(st), err
+}
+
+func (s *Store) ListStorages(ctx context.Context) ([]*model.Storage, error) {
+	sts, err := s.Store.ListStorages(ctx)
+	for _, st := range sts {
+		s.openStorage(st)
+	}
+	return sts, err
+}
+
+func (s *Store) ListEnabledStorages(ctx context.Context) ([]*model.Storage, error) {
+	sts, err := s.Store.ListEnabledStorages(ctx)
+	for _, st := range sts {
+		s.openStorage(st)
+	}
+	return sts, err
 }

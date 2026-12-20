@@ -8,6 +8,12 @@
 
 {$FILEX_DOMAIN} {
 	encode zstd gzip
+	header {
+		-Server
+		-X-Powered-By
+	}
+	# Staged HSTS (enable after confirming TLS across all LAN/WireGuard clients):
+	# header Strict-Transport-Security "max-age=300"
 	# Large uploads: for S3 only the init/finalize JSON transits the proxy
 	# (multipart PUTs go browser→S3 directly); local/SFTP uploads stream through.
 	request_body {

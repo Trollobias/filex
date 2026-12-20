@@ -106,6 +106,8 @@ type Manager struct {
 	// before an encrypted folder's key file or a `.fxe` comes into being.
 	// nil = the rule is not wired (a handler built by hand in a test).
 	E2EPolicy *e2epolicy.Service
+	// DirCache holds per-user TTL directory listings and SMB access verdicts.
+	DirCache *DirCache
 }
 
 // AttachOps wires the queue a rename asked with `queued=1` runs on.
@@ -296,12 +298,22 @@ func (h *Manager) dispatchThumb(n *model.Node) { dispatchThumb(h.Thumbs, n) }
 // write handler without a protocolsync.Syncer of its own calls after the bytes
 // landed: the manager's writes, the text editor's save and a version restore.
 // A copy of the node goes to the goroutine; nil pipeline or node is a no-op.
+var thumbDispatchSem = make(chan struct{}, 4)
+
 func dispatchThumb(p ThumbPipeline, n *model.Node) {
 	if p == nil || n == nil {
 		return
 	}
+	select {
+	case thumbDispatchSem <- struct{}{}:
+	default:
+		// Pool saturated; skip eager background thumb generation and let the
+		// viewport lazy thumbnail path render it on demand.
+		return
+	}
 	cp := *n
 	go func(node *model.Node) {
+		defer func() { <-thumbDispatchSem }()
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		_ = p.GenerateThumb(ctx, node)
@@ -661,9 +673,22 @@ func (h *Manager) streamBody(w http.ResponseWriter, r *http.Request, s *model.St
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
 		return
 	}
+	// Per-user SMB ACL isolation: verify the caller's own SMB session can
+	// access rel BEFORE hitting any cached copy in filecache or body staging.
+	if storage.IsPerUserSMB(s.Driver, s.ConfigJSON) {
+		allowed, aerr := checkSMBAccess(r.Context(), h.DirCache, h.ACL, h.StorageResolver, s, rel)
+		if aerr != nil {
+			writeStorageErr(w, r, "streamBody", aerr)
+			return
+		}
+		if !allowed {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "permission denied", "code": "permission_denied"})
+			return
+		}
+	}
 	drv, err := h.StorageResolver(s.ID)
 	if err != nil {
-		writeInternal(w, r, "streamBody", err)
+		writeStorageErr(w, r, "streamBody", err)
 		return
 	}
 	src, err := h.Body.Resolve(r.Context(), drv, s.ID, rel, nil)
@@ -677,7 +702,7 @@ func (h *Manager) streamBody(w http.ResponseWriter, r *http.Request, s *model.St
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 			return
 		}
-		writeInternal(w, r, "streamBody", err)
+		writeStorageErr(w, r, "streamBody", err)
 		return
 	}
 	if stat.Kind == storage.KindDirectory {
@@ -752,7 +777,7 @@ func (h *Manager) streamBody(w http.ResponseWriter, r *http.Request, s *model.St
 	// cache, a draft closed and reopened from Drafts opened with the body it
 	// had the FIRST time it was fetched (an empty file), and the next autosave
 	// would have written that emptiness over the person's text.
-	if mode.linked || syspath.InDrafts(rel) {
+	if mode.linked || syspath.InDrafts(rel) || storage.IsPerUserSMB(s.Driver, s.ConfigJSON) {
 		w.Header().Set("Cache-Control", "no-store")
 	} else {
 		w.Header().Set("Cache-Control", "private, max-age=60")
@@ -901,6 +926,68 @@ func (h *Manager) vfIndex(w http.ResponseWriter, r *http.Request, s *model.Stora
 		return
 	}
 
+	// Per-user SMB isolation (ADR-002/003): bypass the shared DB `nodes` cache
+	// and list through the caller's own SMB session, caching briefly in RAM
+	// keyed by (storage_id, user_id, cred_gen, acl_version, dir, dirs_only).
+	if storage.IsPerUserSMB(s.Driver, s.ConfigJSON) {
+		u := auth.UserFrom(r.Context())
+		if u == nil || u.ID <= 0 {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		if h.StorageResolver == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "storage unavailable"})
+			return
+		}
+		clean := strings.Trim(path.Clean("/"+rel), "/")
+		if clean == "." {
+			clean = ""
+		}
+		var ver int64
+		if h.ACL != nil {
+			ver = h.ACL.ACLVersion()
+		}
+		credGen := h.DirCache.credGenFor(r.Context(), u.ID)
+		key := dirCacheKey{
+			storageID:    s.ID,
+			userID:       u.ID,
+			credGen:      credGen,
+			aclVersion:   ver,
+			cacheVersion: h.DirCache.Version(),
+			dir:          clean,
+			dirsOnly:     dirsOnly,
+		}
+		if cached, hit := h.DirCache.getDir(key); hit {
+			h.respondIndex(w, r, s, clean, clean, storageNames, dirsOnly, set, cached.entries, cached.objs)
+			return
+		}
+		drv, err := h.StorageResolver(s.ID)
+		if err != nil {
+			writeStorageErr(w, r, "vfIndex", err)
+			return
+		}
+		objs, err := drv.List(r.Context(), clean)
+		if err != nil {
+			writeStorageErr(w, r, "vfIndex", err)
+			return
+		}
+		if len(objs) == 0 && clean != "" {
+			st, serr := drv.Stat(r.Context(), clean)
+			if serr != nil {
+				writeStorageErr(w, r, "vfIndex", serr)
+				return
+			}
+			if st.Kind != storage.KindDirectory {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+				return
+			}
+		}
+		files := projectDriverObjects(s.Name, clean, objs, dirsOnly, set)
+		h.DirCache.putDir(key, cachedDirEntries{entries: files, objs: objs})
+		h.respondIndex(w, r, s, clean, clean, storageNames, dirsOnly, set, files, objs)
+		return
+	}
+
 	// Asked before the cache is read: on a lazy storage this is also the
 	// "somebody opened this folder" that gets it catalogued (never blocks).
 	vouched := h.catalogueVouches(s, rel)
@@ -966,16 +1053,25 @@ func (h *Manager) respondIndex(w http.ResponseWriter, r *http.Request, s *model.
 	// a row that may say no size does not get a lower bound back.
 	scopeEntries(r.Context(), h.ACL, set, files)
 	listorder.SortEntries(files, order, "")
+	limit, cursor := parseListingPage(r)
+	page, nextCursor, hasMore := paginateEntries(files, order, limit, cursor)
 	// `look` on the folders that have one for the caller (GitHub #157), in
 	// the folder-only answer too: the destination picker draws them.
-	annotateFolderLooks(r.Context(), h.Store, files)
+	annotateFolderLooks(r.Context(), h.Store, page)
 	if dirsOnly {
-		writeJSON(w, http.StatusOK, map[string]any{"folders": files})
+		out := map[string]any{"folders": page}
+		if limit > 0 {
+			out["has_more"] = hasMore
+			if nextCursor != "" {
+				out["next_cursor"] = nextCursor
+			}
+		}
+		writeJSON(w, http.StatusOK, out)
 		return
 	}
-	annotateAppBadges(r.Context(), h.Store, s.ID, files)
+	annotateAppBadges(r.Context(), h.Store, s.ID, page)
 	// `starred` on the caller's starred rows, one query (filex 0.54, D4).
-	annotateStarred(r.Context(), h.Store, files)
+	annotateStarred(r.Context(), h.Store, page)
 	resp := map[string]any{
 		"adapter":      s.Name,
 		"storages":     storageNames,
@@ -983,13 +1079,19 @@ func (h *Manager) respondIndex(w http.ResponseWriter, r *http.Request, s *model.
 		"dirname":      joinAdapterPath(s.Name, dirname),
 		"read_only":    s.ReadOnly,
 		"perm":         permString(set, rel),
-		"files":        files,
+		"files":        page,
+	}
+	if limit > 0 {
+		resp["has_more"] = hasMore
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
 	}
 	/* wiring:e2 — E2E-encrypted folder awareness: badge encrypted dir rows
 	   (e2e:true) and, when the listed dir sits inside an encrypted subtree,
 	   tell the client where the marker lives (e2e_root) so it can show the
 	   lock screen + fetch the marker. Server stays crypto-blind. */
-	h.annotateE2e(r.Context(), s, rel, files, resp)
+	h.annotateE2e(r.Context(), s, rel, page, resp)
 	/* cold-cache: a freshly-created encrypted folder (marker uploaded seconds
 	   ago, sync not yet run) must still present its lock screen. The marker
 	   object is right there in the driver listing, so flag directly. */
@@ -997,8 +1099,8 @@ func (h *Manager) respondIndex(w http.ResponseWriter, r *http.Request, s *model.
 		resp["e2e"] = true
 		resp["e2e_root"] = joinAdapterPath(s.Name, strings.Trim(rel, "/"))
 	}
-	annotateVaults(set, s.Name, rel, files, resp)
-	stampListingEncrypted(files, resp)
+	annotateVaults(set, s.Name, rel, page, resp)
+	stampListingEncrypted(page, resp)
 	/* /wiring:e2 */
 	writeJSON(w, http.StatusOK, resp)
 }

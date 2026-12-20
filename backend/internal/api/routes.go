@@ -73,9 +73,11 @@ import (
 	"github.com/brf-tech/filex/backend/internal/share"
 	"github.com/brf-tech/filex/backend/internal/sharezip"
 	"github.com/brf-tech/filex/backend/internal/shortlink"
+	"github.com/brf-tech/filex/backend/internal/smbvault"
 	"github.com/brf-tech/filex/backend/internal/space"
 	"github.com/brf-tech/filex/backend/internal/staging"
 	"github.com/brf-tech/filex/backend/internal/storage"
+	"github.com/brf-tech/filex/backend/internal/storage/drivers/smb"
 	syncpkg "github.com/brf-tech/filex/backend/internal/sync"
 	"github.com/brf-tech/filex/backend/internal/templates"
 	"github.com/brf-tech/filex/backend/internal/tenant"
@@ -238,6 +240,12 @@ type Deps struct {
 	// address, for the web form and every password protocol alike
 	// (internal/loginguard). Constructed in BuildRouter from Store when nil.
 	LoginGuard *loginguard.Guard
+	// Per-user SMB credential vault, volatile session-RAM cache, isolated
+	// connection pool, and per-user directory/access TTL cache (ADR-001..004).
+	KeyRing     *secretbox.KeyRing
+	SMBSessions *smbvault.SessionCache
+	SMBPool     *smb.Pool
+	DirCache    *handlers.DirCache
 	// TenantLockout: this server started with multi-tenant mode OFF on an
 	// install that has tenants (maintenance mode, internal/tenancy). Every
 	// authenticated route group then refuses a tenant's account
@@ -594,8 +602,22 @@ func BuildRouter(d *Deps) http.Handler {
 	// see demo_guard.go for what is refused and why. No-op unless Demo.Mode.
 	r.Use(DemoGuard(d.Cfg.Demo.Mode))
 
+	dirCache := d.DirCache
+	if dirCache == nil {
+		dirCache = handlers.NewDirCache(0)
+	}
+	if dirCache.CredGen == nil && d.Store != nil {
+		dirCache.CredGen = func(ctx context.Context, userID int64) int64 {
+			row, err := d.Store.GetUserSMBCredential(ctx, userID)
+			if err != nil || row == nil {
+				return 0
+			}
+			return row.CredentialGeneration
+		}
+	}
 	// Existing user-facing handlers.
 	mh := handlers.NewManager(d.Store, d.StorageResolver)
+	mh.DirCache = dirCache
 	mh.AttachACL(d.ACL)
 	mh.E2EPolicy = d.E2EPolicy
 	mh.ThumbSigner = thumbSigner
@@ -942,6 +964,8 @@ func BuildRouter(d *Deps) http.Handler {
 		d.OnlyOffice.AttachMultiTenant(d.Cfg.MultiTenant)
 	}
 	th := handlers.NewThumb(d.Store, d.Thumbs)
+	th.StorageResolver = d.StorageResolver
+	th.DirCache = dirCache
 	th.AttachACL(d.ACL)
 	th.AttachSigner(thumbSigner)
 	ch := handlers.NewCapabilities(d.Caps, d.Store, d.Cfg.MultiTenant)
@@ -1021,6 +1045,9 @@ func BuildRouter(d *Deps) http.Handler {
 		returnOrigins = returnto.NewOrigins(d.Cfg.Auth.ReturnOrigins)
 	}
 	authh := handlers.NewAuth(d.Store, d.LocalAuth, d.OIDCAuth, d.Cfg.PublicURL, d.Cfg.MultiTenant, d.Cfg.CookieDomain)
+	authh.SMBSessions = d.SMBSessions
+	authh.SMBPool = d.SMBPool
+	authh.DirCache = dirCache
 	// The sign-in's redirects and the tenant hand-off are built on the
 	// install's public address as it is now (a value saved on the panel
 	// included) - never on the request's: nobody is signed in yet.
@@ -1065,6 +1092,8 @@ func BuildRouter(d *Deps) http.Handler {
 	provH := handlers.NewProviders(d.Store, d.Cfg.MultiTenant)
 	provH.DemoMode = d.Cfg.Demo.Mode
 	sxh := handlers.NewSearch(d.Index, d.Store)
+	sxh.StorageResolver = d.StorageResolver
+	sxh.DirCache = dirCache
 	sxh.AttachACL(d.ACL)
 
 	// New self-service + admin handlers.
@@ -1879,6 +1908,13 @@ func BuildRouter(d *Deps) http.Handler {
 			r.With(handlers.RequirePermission(d.ACL, perm.AccessAPI)).Patch("/api/auth/uploaders/{id}", uploadersH.Update)
 			r.With(handlers.RequirePermission(d.ACL, perm.AccessAPI)).Post("/api/auth/uploaders/{id}/key", uploadersH.RotateKey)
 			r.Delete("/api/auth/uploaders/{id}", uploadersH.Delete)
+
+			// Self-service per-user SMB credential vault (ADR-001).
+			smbCredH := handlers.NewSMBCredentials(d.Store, d.KeyRing, d.SMBPool, d.SMBSessions, d.ACL)
+			smbCredH.DirCache = dirCache
+			r.Get("/api/auth/smb-credentials", smbCredH.Get)
+			r.Put("/api/auth/smb-credentials", smbCredH.Put)
+			r.Delete("/api/auth/smb-credentials", smbCredH.Delete)
 		})
 
 		// Desktop authorization, browser half. Session-authenticated: the SPA

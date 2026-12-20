@@ -43,6 +43,28 @@ func init() {
 					RiskI18nKey: "storages.fieldRisk.followSymlinks",
 				},
 			},
+			{
+				Key:         "sentinel_path",
+				Type:        storage.FieldString,
+				Label:       "Mount sentinel path",
+				I18nKey:     "storages.fields.sentinelPath",
+				Help:        "Relative path checked before startup, sync, scan, index, delete, and trash sweeps so unmounted/locked ZFS datasets never get recreated or tombstoned.",
+				HelpI18nKey: "storages.fieldHelp.sentinelPath",
+				Placeholder: ".filex-mount-sentinel",
+				Monospace:   true,
+				Advanced:    true,
+			},
+			{
+				Key:         "require_sentinel",
+				Type:        storage.FieldBool,
+				Label:       "Require mount sentinel",
+				I18nKey:     "storages.fields.requireSentinel",
+				Help:        "Refuse to create missing root directories or run sync/delete/trash sweeps when sentinel_path is missing or unreadable.",
+				HelpI18nKey: "storages.fieldHelp.requireSentinel",
+				Default:     false,
+				Advanced:    true,
+			},
 		},
 	})
 }
+

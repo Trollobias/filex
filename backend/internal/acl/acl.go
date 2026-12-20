@@ -25,6 +25,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/brf-tech/filex/backend/internal/db"
@@ -122,9 +123,31 @@ type Resolver struct {
 	// AttachVaults); nil when vaults are off, and every Set it builds then
 	// answers "in no vault".
 	vaults VaultFinder
+	// aclVersion increments whenever grants, roles, groups, or per-user SMB
+	// credentials change so TTL directory/access caches invalidate immediately.
+	aclVersion atomic.Int64
 	// The figures of the parts of a storage people hold (OpenableUnder,
 	// openable.go), shared by every surface this resolver serves.
 	openableState
+}
+
+// ACLVersion returns the current ACL cache epoch, combining explicit ACL
+// bumps (file grants, SMB credentials) with global perm invalidations.
+func (r *Resolver) ACLVersion() int64 {
+	g := perm.Generation()
+	if r == nil {
+		return g
+	}
+	return r.aclVersion.Load() + g
+}
+
+// BumpACLVersion advances the ACL cache epoch so cached listings and SMB
+// access verdicts refresh on the next request.
+func (r *Resolver) BumpACLVersion() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.aclVersion.Add(1)
 }
 
 // VaultFinder answers which vault folder (docs/E2E-VAULT-FORMAT.md) holds a

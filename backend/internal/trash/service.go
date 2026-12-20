@@ -704,6 +704,22 @@ func (s *Service) purgeOlderThan(ctx context.Context, cutoff time.Time, scope []
 // would silently drop the child rows BEFORE their storage objects and quota
 // were reclaimed (leaked `.filex-trash/` objects).
 func (s *Service) purgeOne(ctx context.Context, n *model.Node) error {
+	if s.Store != nil && s.Resolver != nil {
+		if st, serr := s.Store.GetStorage(ctx, n.StorageID); serr == nil && st != nil {
+			sc := storage.ParseSentinelConfig(st.ConfigJSON)
+			if sc.RequireSentinel || sc.SentinelPath != "" {
+				drv, derr := s.Resolver(n.StorageID)
+				if derr != nil {
+					return fmt.Errorf("%w: %v", storage.ErrSentinelMissing, derr)
+				}
+				if gerr := storage.CheckSentinel(ctx, drv, sc); gerr != nil {
+					slog.Error("trash purge: sentinel guard aborted purge",
+						slog.Int64("storage_id", n.StorageID), slog.Int64("node_id", n.ID), slog.String("err", gerr.Error()))
+					return gerr
+				}
+			}
+		}
+	}
 	if n.Type == model.NodeTypeDirectory {
 		s.purgeDirDescendants(ctx, n)
 		// ⚠⚠ Issue #104: a LIVE row that still names the folder as its parent

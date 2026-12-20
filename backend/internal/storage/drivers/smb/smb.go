@@ -62,6 +62,29 @@ func init() {
 	storage.Register("smb", func() storage.Driver { return &Driver{} })
 }
 
+// ResolvedCredential carries decrypted per-user SMB credentials for a single
+// session dial. Always call Zeroize() after dialing.
+type ResolvedCredential struct {
+	UserID     int64
+	Username   string
+	Password   []byte
+	Generation int64
+}
+
+// Zeroize wipes the decrypted password buffer.
+func (c *ResolvedCredential) Zeroize() {
+	if c == nil {
+		return
+	}
+	clear(c.Password)
+	c.Password = nil
+}
+
+// CredentialResolver resolves per-user SMB credentials from a request context.
+type CredentialResolver interface {
+	ResolveSMBCredential(ctx context.Context) (*ResolvedCredential, error)
+}
+
 // Driver is the SMB storage driver.
 type Driver struct {
 	host     string
@@ -72,21 +95,38 @@ type Driver struct {
 	domain   string
 	root     string
 
+	// PerUserAuth enables isolated per-user SMB sessions backed by Pool and
+	// CredResolver. When true, static user/password are never used as fallback.
+	PerUserAuth  bool
+	storageID    int64
+	pool         *Pool
+	credResolver CredentialResolver
+
 	// policy bounds how long a server that does not answer is waited for
 	// (timeout.go); what names the server in the error that says so.
 	policy stall.Policy
 	what   string
 
-	// sessions holds the shared session; one caller dials at a time
-	// (current).
+	// sessions holds the shared session in single-account mode; one caller
+	// dials at a time (current).
 	sessions stall.One[*session]
 }
+
+// AttachPerUser wires the shared isolated session pool and credential resolver.
+func (d *Driver) AttachPerUser(storageID int64, pool *Pool, r CredentialResolver) {
+	d.storageID = storageID
+	d.pool = pool
+	d.credResolver = r
+}
+
+// IsPerUserAuth reports whether this driver operates in per-user SMB mode.
+func (d *Driver) IsPerUserAuth() bool { return d.PerUserAuth }
 
 // Name implements storage.Driver.
 func (d *Driver) Name() string { return "smb" }
 
-// Init configures the driver. Required: host, share, user. The password may be
-// empty for a guest share, which some NAS boxes still ship.
+// Init configures the driver. Required: host, share (and user unless
+// per_user_auth is enabled). The password may be empty for a guest share.
 func (d *Driver) Init(_ context.Context, cfg map[string]any) error {
 	d.host = strings.TrimSpace(storage.ConfigString(cfg, "host"))
 	if v, ok := storage.ConfigInt(cfg["port"]); ok {
@@ -99,6 +139,8 @@ func (d *Driver) Init(_ context.Context, cfg map[string]any) error {
 	d.user = storage.ConfigString(cfg, "user", "username")
 	d.password = storage.ConfigString(cfg, "password")
 	d.domain = storage.ConfigString(cfg, "domain", "workgroup")
+	_, _, _ = cfg["per_user_auth"], cfg["sentinel_path"], cfg["require_sentinel"]
+	d.PerUserAuth = storage.IsPerUserSMBMap("smb", cfg)
 	// ⚠ Backslashes are what a Windows user will type, and every path this
 	// driver builds uses forward slashes. Normalised once, here, rather than in
 	// each of the eleven places a path is joined.
@@ -115,6 +157,13 @@ func (d *Driver) Init(_ context.Context, cfg map[string]any) error {
 
 	if d.host == "" || d.share == "" {
 		return errors.New("smb: host and share required")
+	}
+	// In per-user mode credentials come exclusively from CredResolver at
+	// operation time; never require or store a fallback service account.
+	if d.PerUserAuth {
+		d.user = ""
+		d.password = ""
+		return nil
 	}
 	// ⚠ The library refuses an empty user outright ("Anonymous account is not
 	// supported yet"), and its error says nothing about what to type. Caught
@@ -164,7 +213,10 @@ func slashed(name string) string { return strings.ReplaceAll(name, `\`, "/") }
 // statusFileTooLarge is NTSTATUS STATUS_FILE_TOO_LARGE ([MS-ERREF] 2.3.1):
 // "The file size exceeds the limit allowed and cannot be saved." go-smb2 keeps
 // its own constants internal.
-const statusFileTooLarge = 0xC0000904
+const (
+	statusFileTooLarge = 0xC0000904
+	statusAccessDenied = 0xC0000022
+)
 
 // mapErr turns an SMB error into filex's vocabulary.
 //
@@ -179,12 +231,17 @@ func mapErr(err error) error {
 	if os.IsNotExist(err) || errors.Is(err, os.ErrNotExist) {
 		return storage.ErrNotFound
 	}
-	// The share will not hold a file that large (a FAT32/exFAT volume behind
-	// the NAS, a server-side limit): the size limit every door answers as the
-	// client's to change (storage.IsTooLarge, issue #159).
 	var re *smb2.ResponseError
-	if errors.As(err, &re) && re.Code == statusFileTooLarge {
-		return fmt.Errorf("%w: %w", storage.ErrTooLarge, err)
+	if errors.As(err, &re) {
+		if re.Code == statusFileTooLarge {
+			return fmt.Errorf("%w: %w", storage.ErrTooLarge, err)
+		}
+		if re.Code == statusAccessDenied {
+			return fmt.Errorf("%w: %w", storage.ErrPermission, err)
+		}
+	}
+	if os.IsPermission(err) || errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("%w: %w", storage.ErrPermission, err)
 	}
 	msg := err.Error()
 	switch {
@@ -192,7 +249,9 @@ func mapErr(err error) error {
 		strings.Contains(msg, "OBJECT_PATH_NOT_FOUND"),
 		strings.Contains(msg, "NO_SUCH_FILE"):
 		return storage.ErrNotFound
-	case strings.Contains(msg, "ACCESS_DENIED"), strings.Contains(msg, "CANNOT_DELETE"):
+	case strings.Contains(msg, "ACCESS_DENIED"):
+		return fmt.Errorf("%w: %w", storage.ErrPermission, err)
+	case strings.Contains(msg, "CANNOT_DELETE"):
 		return storage.ErrReadOnly
 	}
 	return err
@@ -324,13 +383,14 @@ func (d *Driver) open(ctx context.Context, p string, off, length int64) (io.Read
 // Write implements storage.Writer. Not sent again once it reached the server:
 // r is the caller's stream.
 func (d *Driver) Write(ctx context.Context, p string, r io.Reader, _ int64) error {
-	return d.run(ctx, sendWork, func(fs *smb2.Share) error {
+	return d.runOn(ctx, sendWork, func(fs *smb2.Share, s *session) error {
 		abs := d.join(p)
-		if err := d.mkdirAll(fs, path.Dir(slashed(abs))); err != nil {
+		if err := d.mkdirAll(fs, s, path.Dir(slashed(abs))); err != nil {
 			return err
 		}
 		f, err := fs.Create(abs)
 		if err != nil {
+			s.forgetDir(path.Dir(slashed(abs)))
 			return err
 		}
 		_, err = io.Copy(f, r)
@@ -344,7 +404,9 @@ func (d *Driver) Write(ctx context.Context, p string, r io.Reader, _ int64) erro
 // mkdirAll creates a directory chain. go-smb2's Mkdir is one level only —
 // unlike the SFTP client's MkdirAll — so a write two folders deep into an empty
 // share fails with a path-not-found that reads as a permission problem.
-func (d *Driver) mkdirAll(fs *smb2.Share, dir string) error {
+// Recently verified directories are memoized on the session to avoid issuing
+// redundant Stat round-trips per small file upload.
+func (d *Driver) mkdirAll(fs *smb2.Share, s *session, dir string) error {
 	dir = strings.Trim(slashed(dir), "/")
 	if dir == "" || dir == "." {
 		return nil
@@ -360,31 +422,40 @@ func (d *Driver) mkdirAll(fs *smb2.Share, dir string) error {
 			built += "/" + seg
 		}
 		name := strings.ReplaceAll(built, "/", `\`)
+		if s.hasKnownDir(name) {
+			continue
+		}
 		if info, err := fs.Stat(name); err == nil {
 			if !info.IsDir() {
 				return fmt.Errorf("smb: %s exists and is not a directory", built)
 			}
+			s.rememberDir(name)
 			continue
 		}
 		if err := fs.Mkdir(name, 0o755); err != nil {
 			// A racing writer may have created it between the Stat and here.
 			if info, serr := fs.Stat(name); serr == nil && info.IsDir() {
+				s.rememberDir(name)
 				continue
 			}
 			return err
 		}
+		s.rememberDir(name)
 	}
 	return nil
 }
 
 // Move implements storage.Mover.
 func (d *Driver) Move(ctx context.Context, src, dst string) error {
-	return d.run(ctx, changeWork, func(fs *smb2.Share) error {
+	return d.runOn(ctx, changeWork, func(fs *smb2.Share, s *session) error {
+		from := d.join(src)
 		to := d.join(dst)
-		if err := d.mkdirAll(fs, path.Dir(slashed(to))); err != nil {
+		if err := d.mkdirAll(fs, s, path.Dir(slashed(to))); err != nil {
 			return err
 		}
-		return fs.Rename(d.join(src), to)
+		err := fs.Rename(from, to)
+		s.forgetDir(from)
+		return err
 	})
 }
 
@@ -395,18 +466,19 @@ func (d *Driver) Move(ctx context.Context, src, dst string) error {
 // through this host when the server refuses. Either way it is watched like an
 // upload.
 func (d *Driver) Copy(ctx context.Context, src, dst string) error {
-	return d.run(ctx, sendWork, func(fs *smb2.Share) error {
+	return d.runOn(ctx, sendWork, func(fs *smb2.Share, s *session) error {
 		in, err := fs.Open(d.join(src))
 		if err != nil {
 			return err
 		}
 		defer in.Close()
 		to := d.join(dst)
-		if err := d.mkdirAll(fs, path.Dir(slashed(to))); err != nil {
+		if err := d.mkdirAll(fs, s, path.Dir(slashed(to))); err != nil {
 			return err
 		}
 		out, err := fs.Create(to)
 		if err != nil {
+			s.forgetDir(path.Dir(slashed(to)))
 			return err
 		}
 		_, err = io.Copy(out, in)
@@ -423,8 +495,9 @@ func (d *Driver) Copy(ctx context.Context, src, dst string) error {
 // filex's trash moves a folder wholesale — a Delete that only worked on files
 // would leave the folder behind on every purge.
 func (d *Driver) Delete(ctx context.Context, p string) error {
-	return d.run(ctx, changeWork, func(fs *smb2.Share) error {
+	return d.runOn(ctx, changeWork, func(fs *smb2.Share, s *session) error {
 		abs := d.join(p)
+		s.forgetDir(abs)
 		if info, err := fs.Stat(abs); err == nil && info.IsDir() {
 			return fs.RemoveAll(abs)
 		}
@@ -434,8 +507,8 @@ func (d *Driver) Delete(ctx context.Context, p string) error {
 
 // Mkdir implements storage.Mkdirer.
 func (d *Driver) Mkdir(ctx context.Context, p string) error {
-	return d.run(ctx, readWork, func(fs *smb2.Share) error {
-		return d.mkdirAll(fs, slashed(d.join(p)))
+	return d.runOn(ctx, readWork, func(fs *smb2.Share, s *session) error {
+		return d.mkdirAll(fs, s, slashed(d.join(p)))
 	})
 }
 

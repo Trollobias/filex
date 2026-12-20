@@ -110,6 +110,14 @@ func (s *storageSyncer) run(ctx context.Context) error {
 	// recorded on the run, read by the storage form's interval advice.
 	mem := startMemPeak()
 	defer mem.end()
+	// Hard-fail ZFS mount/sentinel guard BEFORE walking, reconciling, or
+	// dropping any catalogue rows.
+	if serr := storage.CheckSentinel(ctx, s.driver, storage.ParseSentinelConfig(s.storage.ConfigJSON)); serr != nil {
+		slog.Error("sync: sentinel guard aborted run; refusing to scan or tombstone",
+			slog.String("storage", s.storage.Name), slog.String("err", serr.Error()))
+		s.finishRun(ctx, run.ID, 0, 0, 0, 0, mem.end(), serr)
+		return serr
+	}
 	c := &walkCounts{}
 	// A backend that can hand over the whole tree in one pass (object stores)
 	// is asked once, up front; the walk then reads directories out of memory.

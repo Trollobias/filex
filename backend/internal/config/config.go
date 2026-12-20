@@ -231,6 +231,18 @@ type Config struct {
 	// re-issued. It is not a password to rotate casually — treat it like the
 	// database, because losing one is as bad as losing the other.
 	SecretKey string `yaml:"secret_key"`
+	// SecretKeys (FILEX_SECRET_KEYS) holds a comma-separated kid-tagged KEK
+	// ring ("k2:<key>,k1:<key>") for envelope encryption and rotation.
+	SecretKeys string `yaml:"secret_keys"`
+	// SecretKeyActive (FILEX_SECRET_KEY_ACTIVE) selects the active kid in
+	// SecretKeys when sealing new envelopes.
+	SecretKeyActive string `yaml:"secret_key_active"`
+	// RequireSecretKey (FILEX_REQUIRE_SECRET_KEY) hard-fails startup if no
+	// valid secret key / KEK ring is configured.
+	RequireSecretKey bool `yaml:"require_secret_key"`
+	// SMBPerUser (FILEX_SMB_PER_USER) enables strict per-user SMB mode
+	// (requiring a valid KEK ring and prohibiting service-account fallback).
+	SMBPerUser bool `yaml:"smb_per_user"`
 	// TrustedProxies (FILEX_TRUSTED_PROXIES) lists the reverse proxies whose
 	// X-Forwarded-For / X-Real-IP filex believes: addresses and CIDR networks,
 	// comma or space separated, and the words `auto` (worked out from where
@@ -1958,6 +1970,18 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("FILEX_SECRET_KEY"); v != "" {
 		c.SecretKey = v
+	}
+	if v := os.Getenv("FILEX_SECRET_KEYS"); v != "" {
+		c.SecretKeys = v
+	}
+	if v := os.Getenv("FILEX_SECRET_KEY_ACTIVE"); v != "" {
+		c.SecretKeyActive = v
+	}
+	if v := os.Getenv("FILEX_REQUIRE_SECRET_KEY"); v != "" {
+		c.RequireSecretKey = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v := os.Getenv("FILEX_SMB_PER_USER"); v != "" {
+		c.SMBPerUser = v == "1" || strings.EqualFold(v, "true")
 	}
 	if v := os.Getenv("FILEX_TRUSTED_PROXIES"); v != "" {
 		c.TrustedProxies = v

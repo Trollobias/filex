@@ -705,7 +705,11 @@ func (h *Manager) vfDelete(w http.ResponseWriter, r *http.Request) {
 
 	drv, err := h.StorageResolver(current.ID)
 	if err != nil {
-		writeInternal(w, r, "no driver", err)
+		writeStorageErr(w, r, "no driver", err)
+		return
+	}
+	if serr := storage.CheckSentinel(r.Context(), drv, storage.ParseSentinelConfig(current.ConfigJSON)); serr != nil {
+		writeStorageErr(w, r, "vfDelete sentinel", serr)
 		return
 	}
 	// The batch is finished even if the client leaves half-way through it, or
@@ -889,6 +893,8 @@ func randHex6() string {
 // client now sends anything above the chunk size over the staged protocol
 // (/api/files/upload/*, docs/UPLOADS.md), which is resumable and works on
 // every driver. The old presigned `/upload/init` flow was removed in 0.54.
+const vfUploadMaxBytes int64 = 256 << 20
+
 func (h *Manager) vfUpload(w http.ResponseWriter, r *http.Request) {
 	// Spilled multipart temp files outlive the response unless dropped here —
 	// see the note in AI.Upload. This is the browser upload path, so it is the
@@ -898,7 +904,13 @@ func (h *Manager) vfUpload(w http.ResponseWriter, r *http.Request) {
 			_ = r.MultipartForm.RemoveAll()
 		}
 	}()
+	r.Body = http.MaxBytesReader(w, r.Body, vfUploadMaxBytes)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "upload too large", "code": "upload_too_large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "bad multipart: " + err.Error()})
 		return
 	}

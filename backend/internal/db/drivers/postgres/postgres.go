@@ -164,6 +164,8 @@ func (Driver) NewStore(sqlDB *sql.DB) db.Store {
 	// Uploaders and their deletion links (00136), the same way; times are
 	// unix seconds.
 	s.UploaderSQL = &db.UploaderSQL{Pool: sqlDB, Placeholders: db.DollarPlaceholders}
+	// Per-user SMB credential vault (00152), times are unix seconds.
+	s.UserSMBCredentialSQL = &db.UserSMBCredentialSQL{Pool: sqlDB, Placeholders: db.DollarPlaceholders}
 	// Templates an administrator replaced (00137), the same way; times are
 	// unix seconds.
 	s.TemplateSQL = &db.TemplateSQL{Pool: sqlDB, Placeholders: db.DollarPlaceholders}
@@ -231,6 +233,9 @@ type Store struct {
 	// Uploaders and their deletion links (internal/db uploaders_sql.go,
 	// migration 00136).
 	*db.UploaderSQL
+	// Per-user SMB credential vault (internal/db smb_credentials_sql.go,
+	// migration 00152).
+	*db.UserSMBCredentialSQL
 	// The templates an administrator replaced (internal/db templates_sql.go,
 	// migration 00137).
 	*db.TemplateSQL

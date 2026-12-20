@@ -74,6 +74,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/share"
 	"github.com/brf-tech/filex/backend/internal/sharezip"
 	"github.com/brf-tech/filex/backend/internal/shortlink"
+	"github.com/brf-tech/filex/backend/internal/smbvault"
 	"github.com/brf-tech/filex/backend/internal/space"
 	"github.com/brf-tech/filex/backend/internal/srvtext"
 	"github.com/brf-tech/filex/backend/internal/staging"
@@ -103,7 +104,7 @@ import (
 	_ "github.com/brf-tech/filex/backend/internal/storage/drivers/local"
 	_ "github.com/brf-tech/filex/backend/internal/storage/drivers/s3"
 	_ "github.com/brf-tech/filex/backend/internal/storage/drivers/sftp"
-	_ "github.com/brf-tech/filex/backend/internal/storage/drivers/smb"
+	"github.com/brf-tech/filex/backend/internal/storage/drivers/smb"
 	_ "github.com/brf-tech/filex/backend/internal/storage/drivers/webdav"
 )
 
@@ -150,6 +151,9 @@ type Server struct {
 	// box seals what filex must read back (sign-in secrets, a tenant's own
 	// certificate key): FILEX_SECRET_KEY.
 	box *secretbox.Box
+	// smbSessions holds volatile encrypted per-user SMB passwords in RAM for
+	// local/LDAP logins only; zeroized on logout, TTL expiry, and shutdown.
+	smbSessions *smbvault.SessionCache
 	// domains proves and keeps proving tenants' own domains
 	// (docs/TENANT-ADMIN.md); its periodic check runs from Run.
 	domains *tenantdomain.Service
@@ -250,8 +254,14 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 	// sees a row, the start's pass makes the database hold what it keeps from
 	// now on: session tokens and recovery codes as their digests, whatever
 	// the key; the rest sealed, with the key (SealAtRest).
+	keyRing, err := secretbox.NewKeyRing(cfg.SecretKeys, cfg.SecretKeyActive, cfg.SecretKey)
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("secret key ring: %w", err)
+	}
 	atRestBox, err := secretbox.New(cfg.SecretKey)
 	if err != nil {
+		_ = sqlDB.Close()
 		return nil, fmt.Errorf("secret key: %w", err)
 	}
 	if done, err := sealstore.SealAtRest(ctx, sqlDB, dbDrv.Dialect(), atRestBox); err != nil {
@@ -266,6 +276,35 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 	// LDAP and proxy-header drivers. It names accounts; see identitystore for
 	// why that cannot live in the eight call sites (migration 00025).
 	var store db.Store = identitystore.New(accounting)
+
+	// Hard-fail startup when vault/secrets are required or in use without a valid KEK.
+	if !keyRing.Enabled() {
+		credCount, cerr := store.CountUserSMBCredentials(ctx)
+		if cerr != nil {
+			_ = sqlDB.Close()
+			return nil, fmt.Errorf("check smb credential vault: %w", cerr)
+		}
+		hasPerUserSMB := false
+		if sts, serr := store.ListEnabledStorages(ctx); serr == nil {
+			for _, st := range sts {
+				if storage.IsPerUserSMB(st.Driver, st.ConfigJSON) {
+					hasPerUserSMB = true
+					break
+				}
+			}
+		}
+		if cfg.RequireSecretKey || cfg.SMBPerUser || credCount > 0 || hasPerUserSMB {
+			_ = sqlDB.Close()
+			return nil, errors.New("FILEX_SECRET_KEYS or FILEX_SECRET_KEY is required when vault/per-user SMB credentials are enabled or present")
+		}
+	}
+	smbSessions, err := smbvault.NewSessionCache()
+	if err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("smb session cache: %w", err)
+	}
+	smbPool := smb.NewPool(0, 0)
+	smbResolver := smbvault.NewResolver(store, keyRing, smbSessions)
 
 	// Every tenant's platform subdomain, <realm>.<tenant domain>
 	// (FILEX_TENANT_DOMAIN, docs/TENANT-ADMIN.md): one process-wide answer
@@ -1008,6 +1047,8 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 	srvObj.drivers = newStorageCache(ctx, store, replicaRules,
 		replica.NewNotifierFunc(func() notify.Service { return srvObj.notify }),
 		pipeline.AttachStorage)
+	srvObj.drivers.attachSMB(smbPool, smbResolver)
+	srvObj.smbSessions = smbSessions
 	resolver := srvObj.drivers.resolve
 
 	// Pre-warm storages so the pipeline knows about them on first access.
@@ -1705,6 +1746,9 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 		AVScanAfterSave:          avEnqueueAfterSave, /* koru:k2 av — debounced editor save */
 		E2EEscrow:                escrowKey,          /* wiring:e2 — nil when escrow is off */
 		LoginGuard:               loginGuard,
+		KeyRing:                  keyRing,
+		SMBSessions:              smbSessions,
+		SMBPool:                  smbPool,
 		TenantLockout:            tenantLockout,
 	}
 	// Editing together (internal/coedit, task #189): the relay an app
@@ -2505,6 +2549,9 @@ func (s *Server) Start(ctx context.Context) error {
 		// database: they finish (or are given up on) before it closes.
 		if s.drivers != nil {
 			s.drivers.stopAll(20 * time.Second)
+		}
+		if s.smbSessions != nil {
+			s.smbSessions.ZeroizeAll()
 		}
 		if s.qpool != nil {
 			s.qpool.Stop()

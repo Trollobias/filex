@@ -20,14 +20,7 @@
     "build:web": "pnpm --filter=\"./web\" build",
     "build:packages": "pnpm -r --filter=\"./packages/*\" build",
     "build:all": "pnpm run build:packages && pnpm run build:web && pnpm run sync:embed && pnpm run build:backend",
-    "sync:embed": "node scripts/sync-embed.mjs",
-    "check:embed": "node scripts/check-embed.mjs",
-    "shots": "node scripts/shots.mjs",
-    "goreleaser:snapshot": "goreleaser release --snapshot --clean --skip=publish",
-    "release": "node scripts/release.mjs",
-    "train": "node scripts/train/new-train.mjs",
-    "merge-queue": "node scripts/train/merge-queue.mjs",
-    "ship": "node scripts/train/ship.mjs"
+    "sync:embed": "node scripts/sync-embed.mjs"
   },
   "engines": {
     "node": ">=20",

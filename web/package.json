@@ -14,22 +14,18 @@
     "clean": "rimraf dist",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
-    "cy:open": "cypress open",
-    "cy:run": "cypress run",
-    "cy:local": "node ../e2e/run.mjs cypress",
-    "cy:run:headed": "cypress run --headed --no-exit"
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@brftech/filex-core": "workspace:*",
     "@headlessui/vue": "^1.7.23",
-    "axios": "^1.7.7",
     "lucide-vue-next": "^0.453.0",
     "pinia": "^2.2.4",
     "vue": "^3.5.12",
     "vue-i18n": "^9.14.0",
     "vue-router": "^4.4.5",
-    "workbox-window": "^7.1.0"
+    "workbox-window": "^7.1.0",
+    "axios": "^1.7.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.13.0",
@@ -39,7 +35,6 @@
     "@vue/test-utils": "^2.4.6",
     "@vue/tsconfig": "^0.5.1",
     "autoprefixer": "^10.4.20",
-    "cypress": "13",
     "eslint": "^9.13.0",
     "eslint-plugin-vue": "^9.29.0",
     "happy-dom": "^15.7.4",

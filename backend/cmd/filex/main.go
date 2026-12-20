@@ -118,6 +118,8 @@ func setupLogger(cfg config.Config) {
 	} else {
 		h = slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})
 	}
+	// Always redact credentials on stderr logs, even when Sentry is disabled.
+	h = observability.WrapRedact(h)
 	// Optional Sentry-wire error reporting (GlitchTip). When a DSN is set, tee
 	// WARN+ERROR logs to it so operational failures surface centrally.
 	if observability.Init(cfg.Sentry.DSN, cfg.Sentry.Environment, version.Version) {

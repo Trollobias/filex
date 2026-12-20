@@ -41,6 +41,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -48,6 +49,11 @@ import (
 
 	"github.com/brf-tech/filex/backend/internal/storage"
 	"github.com/brf-tech/filex/backend/internal/storage/stall"
+)
+
+const (
+	knownDirTTL = 30 * time.Second
+	knownDirMax = 1024
 )
 
 // defaults of the three settings: 15 s is what the connect alone
@@ -64,6 +70,59 @@ type session struct {
 	sess *smb2.Session
 	fs   *smb2.Share
 	dead atomic.Bool
+
+	dirsMu    sync.Mutex
+	knownDirs map[string]time.Time
+}
+
+func (s *session) hasKnownDir(name string) bool {
+	if s == nil {
+		return false
+	}
+	s.dirsMu.Lock()
+	defer s.dirsMu.Unlock()
+	at, ok := s.knownDirs[name]
+	if !ok {
+		return false
+	}
+	if time.Since(at) > knownDirTTL {
+		delete(s.knownDirs, name)
+		return false
+	}
+	return true
+}
+
+func (s *session) rememberDir(name string) {
+	if s == nil || name == "" {
+		return
+	}
+	s.dirsMu.Lock()
+	defer s.dirsMu.Unlock()
+	if s.knownDirs == nil {
+		s.knownDirs = map[string]time.Time{}
+	}
+	if len(s.knownDirs) >= knownDirMax {
+		for k := range s.knownDirs {
+			delete(s.knownDirs, k)
+			if len(s.knownDirs) < knownDirMax/2 {
+				break
+			}
+		}
+	}
+	s.knownDirs[name] = time.Now()
+}
+
+func (s *session) forgetDir(prefix string) {
+	if s == nil {
+		return
+	}
+	s.dirsMu.Lock()
+	for k := range s.knownDirs {
+		if k == prefix || strings.HasPrefix(k, prefix+`\`) {
+			delete(s.knownDirs, k)
+		}
+	}
+	s.dirsMu.Unlock()
 }
 
 // close cuts the connection: a logoff on a silent server would wait for it.
@@ -90,9 +149,15 @@ func (d *Driver) drop(s *session) {
 // Dead reports whether the session was cut (stall.Session).
 func (s *session) Dead() bool { return s.dead.Load() }
 
-// dial connects, negotiates, logs in and mounts the share, under one silence
-// limit.
+// dial connects, negotiates, logs in and mounts the share using the driver's
+// static account (single-user mode only).
 func (d *Driver) dial(ctx context.Context) (*session, error) {
+	return d.dialWith(ctx, d.user, d.password)
+}
+
+// dialWith connects, negotiates, logs in and mounts the share under the
+// supplied username/password without logging or embedding secret material.
+func (d *Driver) dialWith(ctx context.Context, user, password string) (*session, error) {
 	t := d.policy.AttemptTimeout
 	nd := net.Dialer{Timeout: t}
 	raw, err := nd.DialContext(ctx, "tcp", d.addr())
@@ -104,8 +169,8 @@ func (d *Driver) dial(ctx context.Context) (*session, error) {
 	stop := context.AfterFunc(ctx, act.Cut)
 	dd := &smb2.Dialer{
 		Initiator: &smb2.NTLMInitiator{
-			User:     d.user,
-			Password: d.password,
+			User:     user,
+			Password: password,
 			Domain:   d.domain,
 		},
 	}
@@ -136,7 +201,7 @@ func (d *Driver) dial(ctx context.Context) (*session, error) {
 			// nothing to anybody. Named here.
 			return nil, &refusal{fmt.Errorf("smb: mount share %q: %w", d.share, err)}
 		}
-		return nil, &refusal{fmt.Errorf("smb: authenticate as %s: %w", d.user, err)}
+		return nil, &refusal{fmt.Errorf("smb: authenticate failed for share %q: %w", d.share, err)}
 	}
 	return &session{act: act, sess: sess, fs: fs}, nil
 }
@@ -161,8 +226,37 @@ func (d *Driver) run(ctx context.Context, w work, op func(fs *smb2.Share) error)
 }
 
 // runOn is run for an op that keeps the session (a download watches its
-// reads on it).
+// reads on it). In per-user mode it resolves the caller's credentials from ctx
+// and isolates the session inside d.pool by
+// (storage_id, user_id, effective_smb_username, credential_generation).
 func (d *Driver) runOn(ctx context.Context, w work, op func(fs *smb2.Share, s *session) error) error {
+	if d.PerUserAuth {
+		if d.credResolver == nil {
+			return fmt.Errorf("smb: per-user auth enabled but no credential resolver attached")
+		}
+		cred, err := d.credResolver.ResolveSMBCredential(ctx)
+		if err != nil {
+			return err
+		}
+		defer cred.Zeroize()
+		key := PoolKey{
+			StorageID:            d.storageID,
+			UserID:               cred.UserID,
+			EffectiveSMBUsername: cred.Username,
+			CredentialGeneration: cred.Generation,
+		}
+		clock, err := d.policy.Do(ctx, d.retryable(w.repeatable), func(ctx context.Context) error {
+			s, derr := d.pool.Current(ctx, key, func(ctx context.Context) (*session, error) {
+				pw := string(cred.Password)
+				return d.dialWith(ctx, cred.Username, pw)
+			})
+			if derr != nil {
+				return &connectError{derr}
+			}
+			return d.doWithDrop(ctx, s, w, op, func(bad *session) { d.pool.Drop(key, bad) })
+		})
+		return d.finishRun(ctx, clock, err)
+	}
 	clock, err := d.policy.Do(ctx, d.retryable(w.repeatable), func(ctx context.Context) error {
 		s, err := d.current(ctx)
 		if err != nil {
@@ -170,6 +264,10 @@ func (d *Driver) runOn(ctx context.Context, w work, op func(fs *smb2.Share, s *s
 		}
 		return d.do(ctx, s, w, op)
 	})
+	return d.finishRun(ctx, clock, err)
+}
+
+func (d *Driver) finishRun(ctx context.Context, clock *stall.Clock, err error) error {
 	if err == nil || ctx.Err() != nil {
 		if err != nil {
 			return ctx.Err()
@@ -188,6 +286,10 @@ func (d *Driver) runOn(ctx context.Context, w work, op func(fs *smb2.Share, s *s
 
 // do runs op under one watch, every request on the caller's context.
 func (d *Driver) do(ctx context.Context, s *session, w work, op func(fs *smb2.Share, s *session) error) error {
+	return d.doWithDrop(ctx, s, w, op, d.drop)
+}
+
+func (d *Driver) doWithDrop(ctx context.Context, s *session, w work, op func(fs *smb2.Share, s *session) error, dropFn func(*session)) error {
 	limit, kind := d.policy.AttemptTimeout, stall.Silent
 	if w.sends {
 		limit, kind = d.policy.SendStall(), stall.Send
@@ -196,7 +298,7 @@ func (d *Driver) do(ctx context.Context, s *session, w work, op func(fs *smb2.Sh
 	err := op(s.fs.WithContext(ctx), s)
 	fired := watch.Stop()
 	if fired || (err != nil && isTransport(err)) {
-		d.drop(s)
+		dropFn(s)
 	}
 	if fired {
 		return &stall.Error{Kind: kind, Limit: limit, Err: err}

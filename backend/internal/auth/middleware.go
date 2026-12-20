@@ -90,10 +90,15 @@ func middlewareWith(required bool, store db.Store) func(http.Handler) http.Handl
 						return
 					}
 					ctx = WithTokenUser(WithToken(ctx, token), username)
-				} else if refuseTwoFactorPending(w, r.WithContext(ctx), user) {
-					// A session whose account a rule requires to enrol 2FA
-					// first (token_perm.go).
-					return
+				} else {
+					if tok := requestSessionToken(r); tok != "" {
+						ctx = WithSessionToken(ctx, tok)
+					}
+					if refuseTwoFactorPending(w, r.WithContext(ctx), user) {
+						// A session whose account a rule requires to enrol 2FA
+						// first (token_perm.go).
+						return
+					}
 				}
 				r = r.WithContext(ctx)
 			}
@@ -234,3 +239,17 @@ func RequireAdmin(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+func requestSessionToken(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if h := r.Header.Get("Authorization"); len(h) > 7 && h[:7] == "Bearer " {
+		return h[7:]
+	}
+	if c, err := r.Cookie("filex_session"); err == nil && c.Value != "" {
+		return c.Value
+	}
+	return ""
+}
+

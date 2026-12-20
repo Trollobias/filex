@@ -52,6 +52,9 @@ var ErrRootPathForbidden = errors.New("ROOT_PATH_FORBIDDEN: storage prefix/path 
 // are protected by default. Callers should invoke this from API handlers
 // (Storage create / update) BEFORE persisting the row.
 func ValidateNonRootPath(driver string, cfg map[string]any) error {
+	if IsPerUserSMBMap(driver, cfg) {
+		return nil
+	}
 	if d, ok := DescriptorFor(driver); ok {
 		f, hasRoot := d.RootField()
 		if !hasRoot {

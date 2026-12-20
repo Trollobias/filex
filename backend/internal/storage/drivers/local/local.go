@@ -96,7 +96,25 @@ func (d *Driver) Init(_ context.Context, cfg map[string]any) error {
 	if err != nil {
 		return fmt.Errorf("local: abs root: %w", err)
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	sentinelRaw, _ := cfg["sentinel_path"].(string)
+	_, _ = sentinelRaw, cfg["require_sentinel"]
+	sc := storage.SentinelConfigFromMap(cfg)
+	if sc.RequireSentinel || sc.SentinelPath != "" {
+		// Hard-fail ZFS mount guard: never MkdirAll an empty directory over an
+		// unmounted/locked encrypted dataset mountpoint.
+		info, serr := os.Stat(abs)
+		if serr != nil || !info.IsDir() {
+			return fmt.Errorf("%w: root %q unavailable: %v", storage.ErrSentinelMissing, abs, serr)
+		}
+		if sc.RequireSentinel && sc.SentinelPath == "" {
+			return fmt.Errorf("%w: require_sentinel is enabled but sentinel_path is empty", storage.ErrSentinelMissing)
+		}
+		if sc.SentinelPath != "" {
+			if _, serr := os.Stat(filepath.Join(abs, filepath.FromSlash(sc.SentinelPath))); serr != nil {
+				return fmt.Errorf("%w: %s: %v", storage.ErrSentinelMissing, sc.SentinelPath, serr)
+			}
+		}
+	} else if err := os.MkdirAll(abs, 0o755); err != nil {
 		return fmt.Errorf("local: mkdir root: %w", err)
 	}
 	d.root = abs

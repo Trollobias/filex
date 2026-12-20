@@ -23,6 +23,10 @@ var ErrNotFound = errors.New("storage: not found")
 // ErrReadOnly is returned when a write op hits a read-only mount.
 var ErrReadOnly = errors.New("storage: read-only")
 
+// ErrPermission is returned when the storage backend denies access (e.g. SMB
+// STATUS_ACCESS_DENIED) for the caller's effective identity/ACL.
+var ErrPermission = errors.New("storage: permission denied")
+
 // ErrUnsupported is returned when an op is not supported by this driver.
 var ErrUnsupported = errors.New("storage: unsupported")
 

@@ -43,6 +43,7 @@ import { networkFailure, requestFailure, wordsIn } from '../lib/errorWords';
 import { noteRequestFailed, noteRequestSucceeded } from '../lib/connection';
 import { resolveLocale } from '../locales/resolve';
 import { newId } from '../lib/uid';
+import { computeRetryDelayMs } from '../lib/uploadBatcher';
 /* wiring:e2 stream — bytes made as they are sent (lib/uploadSource). */
 import type { UploadSource } from '../lib/uploadSource';
 import {
@@ -385,7 +386,7 @@ export function useUploadChunked(
       report();
 
       // ── chunks ──────────────────────────────────────────────────────────
-      const MAX_ATTEMPTS = 4;
+      const MAX_ATTEMPTS = 8;
       while (acked < total) {
         if (cancelled) throw new DOMException('Aborted by user', 'AbortError');
         const end = Math.min(acked + chunkSize, total);
@@ -402,7 +403,7 @@ export function useUploadChunked(
         let lastErr: Error | null = null;
         for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
           if (attempt > 0) {
-            await sleep(300 * attempt + Math.floor(Math.random() * 150));
+            await sleep(computeRetryDelayMs(attempt - 1, 500, 30000));
             if (cancelled) throw new DOMException('Aborted by user', 'AbortError');
             // Re-ask before re-sending: the previous attempt may have landed
             // and lost only its response.

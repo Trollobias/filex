@@ -401,6 +401,9 @@ func (h *Grants) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.auditGrant(r.Context(), g, false)
+	if h.ACL != nil {
+		h.ACL.BumpACLVersion()
+	}
 	// #196 - the person's open explorers ask their menu answers again.
 	emitAccessChanged(req.UserID)
 	writeJSON(w, http.StatusOK, g)
@@ -539,6 +542,9 @@ func (h *Grants) Update(w http.ResponseWriter, r *http.Request) {
 	changed := *g
 	changed.Level = req.Level
 	h.auditGrant(r.Context(), &changed, false)
+	if h.ACL != nil {
+		h.ACL.BumpACLVersion()
+	}
 	emitAccessChanged(g.UserID) // #196
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -565,6 +571,9 @@ func (h *Grants) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.auditGrant(r.Context(), g, true)
+	if h.ACL != nil {
+		h.ACL.BumpACLVersion()
+	}
 	emitAccessChanged(g.UserID) // #196
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -884,6 +893,9 @@ func (h *Grants) AdminDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	recordGrant(r.Context(), g, true)
+	if h.ACL != nil {
+		h.ACL.BumpACLVersion()
+	}
 	emitAccessChanged(g.UserID) // #196
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
@@ -1027,6 +1039,9 @@ func (h *Grants) Invite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.auditGrant(r.Context(), made, false)
+		if h.ACL != nil {
+			h.ACL.BumpACLVersion()
+		}
 		auth.AddAuditDetail(r.Context(), "invited", true)
 		emitAccessChanged(u.ID) // #196
 		// The recipient's own language: an account reads its owner's choice
@@ -1106,6 +1121,9 @@ func (h *Grants) Invite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.auditGrant(r.Context(), made, false)
+		if h.ACL != nil {
+			h.ACL.BumpACLVersion()
+		}
 		auth.AddAuditDetail(r.Context(), "invited", true)
 		auth.AddAuditDetail(r.Context(), "user_created", true)
 		// The storage quota a new account of this role starts with (Admin →

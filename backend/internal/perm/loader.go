@@ -55,6 +55,12 @@ const SnapshotTTL = 3 * time.Second
 // Loader in several places and a write must reach all of them.
 var generation atomic.Uint64
 
+// Generation returns the current permission-cache epoch, incremented on every
+// Invalidate/InvalidateFor call.
+func Generation() int64 {
+	return int64(generation.Load())
+}
+
 // Invalidate drops every Loader's cached defaults and rules. Call it after
 // writing either. Prefer InvalidateFor, which says whose people the change can
 // concern: Invalidate tells the hook nothing about it, which the server reads

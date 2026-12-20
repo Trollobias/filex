@@ -445,6 +445,14 @@ type Store interface {
 	// DeleteUploadDeletion: ok = this call spent the link.
 	DeleteUploadDeletion(ctx context.Context, id int64) (bool, error)
 
+	// Per-user SMB credential vault (migration 00152, ADR-001). Written once
+	// for every engine (UserSMBCredentialSQL).
+	GetUserSMBCredential(ctx context.Context, userID int64) (*model.UserSMBCredential, error)
+	UpsertUserSMBCredential(ctx context.Context, in *model.UserSMBCredential) (*model.UserSMBCredential, error)
+	DeleteUserSMBCredential(ctx context.Context, userID int64) error
+	TouchUserSMBCredentialVerified(ctx context.Context, userID int64, at time.Time) error
+	CountUserSMBCredentials(ctx context.Context) (int64, error)
+
 	// Storage plugins (migration 00029) — the admin's registration of an
 	// out-of-process storage driver; see internal/plugin. Runtime state is
 	// NOT here (the manager re-derives it by starting the plugin).

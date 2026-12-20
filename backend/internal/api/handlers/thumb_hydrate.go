@@ -33,6 +33,10 @@ type ThumbRefresher interface {
 // "no picture" in the listing and nothing queued: without the rows there is
 // nothing to judge freshness by, and guessing "missing" would queue every
 // file of the folder on a database hiccup.
+// maxEagerThumbsPerListing bounds how many missing/stale thumbnails a single
+// directory listing queues eagerly; remaining entries generate lazily on view.
+const maxEagerThumbsPerListing = 60
+
 func hydrateThumbs(ctx context.Context, store db.Store, refresh ThumbRefresher, nodes []*model.Node) {
 	if store == nil || len(nodes) == 0 {
 		return
@@ -50,6 +54,7 @@ func hydrateThumbs(ctx context.Context, store db.Store, refresh ThumbRefresher, 
 	if err != nil {
 		return
 	}
+	queued := 0
 	for _, n := range nodes {
 		if n == nil || n.Type != model.NodeTypeFile || n.ID <= 0 {
 			continue
@@ -58,8 +63,9 @@ func hydrateThumbs(ctx context.Context, store db.Store, refresh ThumbRefresher, 
 		// filex's own folders (version snapshots, the open-with working
 		// area) are never shown, so they are never drawn either: the same
 		// syspath rule the listing projector and the repair walk apply.
-		if refresh != nil && !syspath.Hidden(n.Path) {
+		if refresh != nil && queued < maxEagerThumbsPerListing && !syspath.Hidden(n.Path) {
 			refresh.Consider(n, n.Thumb)
+			queued++
 		}
 	}
 }

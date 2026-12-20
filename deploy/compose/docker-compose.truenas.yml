@@ -1,0 +1,74 @@
+# Hardened TrueNAS multi-user SMB deployment for filex (ADR-001..004).
+#
+# Usage:
+#   cp .env.truenas.example .env.truenas
+#   # Fill in FILEX_SECRET_KEYS, FILEX_PUBLIC_URL, FILEX_TRUSTED_PROXIES, and SSD path.
+#   docker compose -f docker-compose.truenas.yml --env-file .env.truenas up -d
+#
+# Architecture notes:
+# - /data MUST live on SSD/NVMe (SQLite DB, Bleve index, thumbs, filecache).
+#   Never place filex caches or manifests inside user/shared SMB datasets.
+# - Shared media/person* datasets are accessed over SMB using per-user credentials
+#   (envelope-encrypted vault -> volatile encrypted session RAM for local/LDAP ->
+#   HTTP 428 vault_required hard error for OIDC/SSO). No static service-account fallback.
+# - All unused protocols and optional plugin runtimes are explicitly disabled below.
+
+services:
+  filex:
+    image: ${FILEX_IMAGE:-ghcr.io/brf-tech/filex:latest}
+    container_name: filex
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Bind to loopback when fronted by a local reverse proxy (Caddy/Nginx/Traefik).
+      # Only expose on a LAN/WireGuard interface directly if terminating TLS there.
+      - "${FILEX_BIND_ADDR:-127.0.0.1:5212}:5212"
+    environment:
+      # Run as non-root TrueNAS dataset UID/GID (set to your app user's IDs).
+      PUID: "${PUID:-568}"
+      PGID: "${PGID:-568}"
+
+      # Public origin and reverse-proxy trust (CIDR list; avoid broad LAN trust).
+      FILEX_PUBLIC_URL: "${FILEX_PUBLIC_URL:?set FILEX_PUBLIC_URL to your https:// origin}"
+      FILEX_TRUSTED_PROXIES: "${FILEX_TRUSTED_PROXIES:-loopback}"
+      FILEX_FRAME_ANCESTORS: "${FILEX_FRAME_ANCESTORS:-}"
+
+      # Mandatory envelope-encryption KEK ring (kid:base64-32-byte-key,comma-separated).
+      # Startup hard-fails if missing/invalid when vault or per-user SMB is enabled.
+      FILEX_SECRET_KEYS: "${FILEX_SECRET_KEYS:?generate and set FILEX_SECRET_KEYS}"
+      FILEX_SECRET_KEY_ACTIVE: "${FILEX_SECRET_KEY_ACTIVE:-k1}"
+      FILEX_SECRET_KEY: "${FILEX_SECRET_KEY:-}"
+      FILEX_REQUIRE_SECRET_KEY: "true"
+      FILEX_SMB_PER_USER: "true"
+
+      # Explicitly disable unused protocols and attack surface.
+      FILEX_S3: "0"
+      FILEX_DAV: "0"
+      FILEX_SFTP: "0"
+      FILEX_FTPS: "0"
+      FILEX_NFS: "0"
+      FILEX_PLUGINS_DISABLED: "1"
+      FILEX_APP_PLUGINS_DISABLED: "1"
+      FILEX_COEDIT: "0"
+
+      # Keep optional external editors / AI assistant disabled by leaving unset.
+      FILEX_ONLYOFFICE_URL: ""
+      FILEX_DRAWIO_URL: ""
+
+      # Hard-fail ZFS sentinel guard recommendation:
+      # On any local/SMB storage configured in the UI, set:
+      #   sentinel_path: ".filex-mount-sentinel"
+      #   require_sentinel: true
+      # and ensure the sentinel file resides on the unlocked encrypted dataset.
+    volumes:
+      # SSD/NVMe volume ONLY: SQLite DB, Bleve index, thumbs, staged uploads, filecache.
+      - "${FILEX_DATA_DIR:?set FILEX_DATA_DIR to an SSD/NVMe path}:/data"
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5212/api/health >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s

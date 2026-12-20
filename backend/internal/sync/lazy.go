@@ -321,6 +321,11 @@ func (lc *lazyCatalogue) run(ctx context.Context) {
 // making on the storage is half way, and two of them take turns.
 func (lc *lazyCatalogue) reconcile(ctx context.Context, dir string, why lazyReason) (folderResult, error) {
 	dir = db.CatalogueFolderPath(dir)
+	if serr := storage.CheckSentinel(ctx, lc.s.driver, storage.ParseSentinelConfig(lc.s.storage.ConfigJSON)); serr != nil {
+		slog.Error("sync: lazy: sentinel guard aborted reconcile",
+			slog.String("storage", lc.s.storage.Name), slog.String("path", dir), slog.String("err", serr.Error()))
+		return folderResult{Path: dir}, serr
+	}
 	opened := why == reasonOpen
 	lc.mu.Lock()
 	if r := lc.running[dir]; r != nil {

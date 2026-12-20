@@ -304,6 +304,12 @@ import { hostTakesShare, startFileShare } from './lib/hostShare';
 import { pressEscape, topLayerElement } from './lib/hostLayers';
 import { emptyDirs, readDrop, takeDrop, uploadDroppedTree, withRelativePath, type DropSource } from './lib/dropUpload';
 import { backlogOf, createUploadBatch, takeFromBatch, type UploadBatch } from './lib/uploadBatch';
+import {
+  computeRetryDelayMs,
+  DEFAULT_UPLOAD_CONCURRENCY,
+  partitionSmallFileBatches,
+  runBoundedPool,
+} from './lib/uploadBatcher';
 
 import NewFolderModal from './modals/NewFolderModal.vue';
 import ArchiveExtractModal from './modals/ArchiveExtractModal.vue';
@@ -8941,36 +8947,136 @@ async function uploadFiles(list: File[], dest?: string, opts: { reload?: boolean
   const waiting = opts.batch ?? createUploadBatch(list);
   if (own) uploadsWaiting.add(waiting);
   try {
-    for (const f of list) {
-      takeFromBatch(waiting, own ? f : handed.shift());
-      publishUploadsWaiting();
-      /* wiring:e2 stream — a file encrypted as it is sent only goes staged. */
-      const source = e2eUploadSources.get(f);
-      if (source) {
-        if (!(await chunkedUpload(f, target, source))) flashToast(t('e2e.upload.streaming_unsupported'));
-        continue;
-      }
-      // Anything above the chunk size goes on the STAGED path: chunked into
-      // filex's own staging area, resumable across a dropped connection and — via
-      // the bookmark in lib/uploadResume — across a reloaded tab. It works on
-      // every driver, unlike the S3-presigned path it replaced. Small files keep
-      // the single-POST fast path, and a server that has no staged path at all
-      // falls back to it too.
-      if (chunked.shouldChunk(f)) {
-        const pending = chunked.resumableFor(target, f);
-        if (pending) {
-          // Say so. An upload that silently starts over looks identical to one
-          // that never happened, which is precisely the complaint.
-          flashToast(
-            t('upload.resuming', {
-              name: e2eUploadNames.get(f) ?? f.name,
-              percent: f.size > 0 ? Math.round((pending.offset / f.size) * 100) : 0,
-            }),
-          );
+    if (!e2eUnlocked.value) {
+      const smallFiles: File[] = [];
+      const largeFiles: File[] = [];
+      for (const f of list) {
+        if (e2eUploadSources.get(f) || chunked.shouldChunk(f)) {
+          largeFiles.push(f);
+        } else {
+          smallFiles.push(f);
         }
-        if (await chunkedUpload(f, target)) continue;
       }
-      await legacyUpload(f, target);
+      const tasks: Array<() => Promise<void>> = [];
+      const batches = partitionSmallFileBatches(smallFiles);
+      for (const batch of batches) {
+        tasks.push(async () => {
+          for (const f of batch) {
+            takeFromBatch(waiting, own ? f : handed.shift());
+          }
+          publishUploadsWaiting();
+          if (batch.length === 1) {
+            await legacyUpload(batch[0], target);
+            return;
+          }
+          const totalBytes = batch.reduce((sum, f) => sum + (f.size || 0), 0);
+          const id = newId();
+          uploadJobs.value = [
+            ...uploadJobs.value,
+            {
+              id,
+              file: batch[0],
+              displayName: `${batch.length} files`,
+              path: target,
+              totalBytes,
+              uploadedBytes: 0,
+              percent: 0,
+              status: 'uploading',
+              cancel() {},
+            },
+          ];
+          const patch = (p: Partial<UploadJob>) => {
+            const idx = uploadJobs.value.findIndex((j) => j.id === id);
+            if (idx === -1) return;
+            const next = [...uploadJobs.value];
+            next[idx] = { ...next[idx], ...p };
+            uploadJobs.value = next;
+          };
+          const MAX_BATCH_ATTEMPTS = 4;
+          let lastErr: Error | null = null;
+          for (let attempt = 0; attempt < MAX_BATCH_ATTEMPTS; attempt++) {
+            if (attempt > 0) {
+              const delay = computeRetryDelayMs(attempt - 1, 500, 15000);
+              await new Promise((res) => setTimeout(res, delay));
+            }
+            try {
+              await api.uploadMultipart(target, batch, (percent) => {
+                patch({ percent, uploadedBytes: Math.round((percent / 100) * totalBytes) });
+                emit('upload-progress', { uploadId: id, percent, done: percent >= 100 });
+              });
+              patch({ percent: 100, uploadedBytes: totalBytes, status: 'done' });
+              emit('upload-progress', { uploadId: id, percent: 100, done: true });
+              lastErr = null;
+              break;
+            } catch (err) {
+              const e = err instanceof Error ? err : new Error(String(err));
+              const status = (e as Error & { status?: number }).status;
+              if (status && status < 500 && status !== 408 && status !== 429) {
+                lastErr = e;
+                break;
+              }
+              lastErr = e;
+            }
+          }
+          if (lastErr) {
+            patch({ status: 'error', error: lastErr.message });
+            flashToast(t('upload.failed', { name: batch[0].name }));
+            emit('error', {
+              message: lastErr.message,
+              context: { op: 'upload-batch', count: batch.length },
+            });
+          }
+        });
+      }
+      for (const f of largeFiles) {
+        tasks.push(async () => {
+          takeFromBatch(waiting, own ? f : handed.shift());
+          publishUploadsWaiting();
+          const source = e2eUploadSources.get(f);
+          if (source) {
+            if (!(await chunkedUpload(f, target, source))) flashToast(t('e2e.upload.streaming_unsupported'));
+            return;
+          }
+          if (chunked.shouldChunk(f)) {
+            const pending = chunked.resumableFor(target, f);
+            if (pending) {
+              flashToast(
+                t('upload.resuming', {
+                  name: e2eUploadNames.get(f) ?? f.name,
+                  percent: f.size > 0 ? Math.round((pending.offset / f.size) * 100) : 0,
+                }),
+              );
+            }
+            if (await chunkedUpload(f, target)) return;
+          }
+          await legacyUpload(f, target);
+        });
+      }
+      await runBoundedPool(tasks, DEFAULT_UPLOAD_CONCURRENCY);
+    } else {
+      for (const f of list) {
+        takeFromBatch(waiting, own ? f : handed.shift());
+        publishUploadsWaiting();
+        /* wiring:e2 stream — a file encrypted as it is sent only goes staged. */
+        const source = e2eUploadSources.get(f);
+        if (source) {
+          if (!(await chunkedUpload(f, target, source))) flashToast(t('e2e.upload.streaming_unsupported'));
+          continue;
+        }
+        if (chunked.shouldChunk(f)) {
+          const pending = chunked.resumableFor(target, f);
+          if (pending) {
+            flashToast(
+              t('upload.resuming', {
+                name: e2eUploadNames.get(f) ?? f.name,
+                percent: f.size > 0 ? Math.round((pending.offset / f.size) * 100) : 0,
+              }),
+            );
+          }
+          if (await chunkedUpload(f, target)) continue;
+        }
+        await legacyUpload(f, target);
+      }
     }
   } finally {
     if (own) uploadsWaiting.delete(waiting);

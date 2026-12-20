@@ -150,7 +150,7 @@ func TestMapErr(t *testing.T) {
 	}{
 		{"STATUS_OBJECT_NAME_NOT_FOUND", "not found"},
 		{"STATUS_OBJECT_PATH_NOT_FOUND", "not found"},
-		{"STATUS_ACCESS_DENIED", "read-only"},
+		{"STATUS_ACCESS_DENIED", "permission denied"},
 	} {
 		got := mapErr(errString(tc.msg))
 		if got == nil || !contains(got.Error(), tc.want) {

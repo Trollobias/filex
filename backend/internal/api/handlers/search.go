@@ -16,15 +16,18 @@ import (
 	"github.com/brf-tech/filex/backend/internal/model"
 	"github.com/brf-tech/filex/backend/internal/nodefilter"
 	"github.com/brf-tech/filex/backend/internal/search"
+	"github.com/brf-tech/filex/backend/internal/storage"
 	"github.com/brf-tech/filex/backend/internal/syspath"
 	"github.com/brf-tech/filex/backend/internal/tenant"
 )
 
 // Search handles /api/files/search.
 type Search struct {
-	Index *search.Index
-	Store db.Store
-	ACL   *acl.Resolver
+	Index           *search.Index
+	Store           db.Store
+	ACL             *acl.Resolver
+	StorageResolver func(int64) (storage.Driver, error)
+	DirCache        *DirCache
 }
 
 // NewSearch constructs a Search handler.
@@ -549,33 +552,52 @@ func (h *Search) Search(w http.ResponseWriter, r *http.Request) {
 		results = kept
 	}
 
-	// RBAC: drop hits the caller can't see (per-storage grants; cached).
+	// RBAC + per-user SMB ACL isolation: drop hits the caller can't see.
 	// Snippets ride on the hit, so a dropped hit drops its snippet too —
-	// content search can never leak text the caller couldn't browse to.
-	if h.ACL != nil {
+	// content search can never leak text or existence the caller couldn't
+	// browse to.
+	if h.ACL != nil || h.StorageResolver != nil {
 		user := auth.UserFrom(r.Context())
-		cache := map[int64]*acl.Set{}
+		aclCache := map[int64]*acl.Set{}
+		stCache := map[int64]*model.Storage{}
 		kept := results[:0]
 		for _, res := range results {
-			set, ok := cache[res.StorageID]
-			if !ok {
-				st, _ := h.Store.GetStorage(r.Context(), res.StorageID)
-				set, _ = h.ACL.LoadSet(r.Context(), user, st)
-				cache[res.StorageID] = set
+			st, sok := stCache[res.StorageID]
+			if !sok {
+				st, _ = h.Store.GetStorage(r.Context(), res.StorageID)
+				stCache[res.StorageID] = st
 			}
-			if set == nil || set.CanSee(res.Path) {
-				kept = append(kept, res)
+			var set *acl.Set
+			if h.ACL != nil {
+				var ok bool
+				set, ok = aclCache[res.StorageID]
+				if !ok {
+					set, _ = h.ACL.LoadSet(r.Context(), user, st)
+					aclCache[res.StorageID] = set
+				}
+				if set != nil && !set.CanSee(res.Path) {
+					continue
+				}
 			}
+			if st != nil && storage.IsPerUserSMB(st.Driver, st.ConfigJSON) {
+				allowed, err := checkSMBAccess(r.Context(), h.DirCache, h.ACL, h.StorageResolver, st, res.Path)
+				if err != nil || !allowed {
+					continue
+				}
+			}
+			kept = append(kept, res)
 		}
 		results = kept
-		// A folder hit kept only on the way to a grant says the size and date
-		// of what the caller can open below it, not its own (openable_sizes.go,
-		// GitHub #149).
-		hits := make([]*model.Node, len(results))
-		for i := range results {
-			hits[i] = results[i].Node
+		if h.ACL != nil {
+			// A folder hit kept only on the way to a grant says the size and date
+			// of what the caller can open below it, not its own (openable_sizes.go,
+			// GitHub #149).
+			hits := make([]*model.Node, len(results))
+			for i := range results {
+				hits[i] = results[i].Node
+			}
+			scopeNodes(r.Context(), h.ACL, func(id int64) *acl.Set { return aclCache[id] }, hits)
 		}
-		scopeNodes(r.Context(), h.ACL, func(id int64) *acl.Set { return cache[id] }, hits)
 	}
 	// Last, so nothing is looked up for a row the tenant or ACL gate is about
 	// to drop — and so a dropped row can never leak the name of whoever owns

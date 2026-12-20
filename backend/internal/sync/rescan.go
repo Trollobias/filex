@@ -117,6 +117,11 @@ func (s *storageSyncer) rescanFolder(ctx context.Context, dir string) (FolderRes
 	defer s.runMu.Unlock()
 	s.inFlight.Store(true)
 	defer s.inFlight.Store(false)
+	if serr := storage.CheckSentinel(ctx, s.driver, storage.ParseSentinelConfig(s.storage.ConfigJSON)); serr != nil {
+		slog.Error("sync: folder rescan aborted by sentinel guard",
+			slog.String("storage", s.storage.Name), slog.String("path", dir), slog.String("err", serr.Error()))
+		return res, serr
+	}
 	// Finding a file is not putting it there — see RunOnce.
 	ctx = quotastore.WithActor(quotastore.WithOwner(ctx, 0), 0)
 
