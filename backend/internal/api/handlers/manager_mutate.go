@@ -448,6 +448,7 @@ func (h *Manager) vfRename(w http.ResponseWriter, r *http.Request) {
 			if again {
 				return storage.ErrTakenMeanwhile
 			}
+			_ = writehook.BeforeMove(ctx, current.ID, srcRel, dstRel, drv)
 			return mv.Move(ctx, srcRel, dstRel)
 		},
 		func() { h.finishRename(ctx, current.ID, srcRel, dstRel, writehook.OriginManager) },
@@ -604,6 +605,7 @@ func (h *Manager) vfMove(w http.ResponseWriter, r *http.Request) {
 				if err := fenceDst(dstRel); err != nil {
 					return err
 				}
+				_ = writehook.BeforeMove(ctx, current.ID, srcRel, dstRel, drv)
 				return mv.Move(ctx, srcRel, dstRel)
 			},
 			func() {

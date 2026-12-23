@@ -257,6 +257,7 @@ type Config struct {
 	DB               DBConfig      `yaml:"db"`
 	Auth             AuthConfig    `yaml:"auth"`
 	ExternalServices ExtServices   `yaml:"external_services"`
+	Immich           ImmichConfig  `yaml:"immich"`
 	Sync             SyncConfig    `yaml:"sync"`
 	Thumbs           ThumbsConfig  `yaml:"thumbs"`
 	Search           SearchConfig  `yaml:"search"`
@@ -958,6 +959,21 @@ type CollaboraConfig struct {
 	InternalURL string `yaml:"internal_url"`
 	WOPBaseURL  string `yaml:"wopi_base_url"`
 	Provider    string `yaml:"provider"`
+}
+
+// ImmichConfig — Option 1 Snapshot & Replay External Library bridge.
+type ImmichConfig struct {
+	Enabled           bool   `yaml:"enabled"`
+	APIURL            string `yaml:"api_url"`
+	APIKey            string `yaml:"api_key"`
+	LibraryMap        string `yaml:"library_map"`
+	WebhookSecret     string `yaml:"webhook_secret"`
+	TimeoutS          int    `yaml:"timeout_s"`
+	ScanPollIntervalS int    `yaml:"scan_poll_interval_s"`
+	ScanMaxWaitS      int    `yaml:"scan_max_wait_s"`
+	MaxHashMB         int    `yaml:"max_hash_mb"`
+	SyncAlbums        bool   `yaml:"sync_albums"`
+	SyncShares        bool   `yaml:"sync_shares"`
 }
 
 // OnlyOfficeConfig — Document Server URL + JWT secret.
@@ -1900,6 +1916,51 @@ func applyEnv(c *Config) {
 	}
 	if v := strings.TrimSpace(os.Getenv("FILEX_OFFICE_PROVIDER")); v != "" {
 		c.ExternalServices.Collabora.Provider = strings.ToLower(v)
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_ENABLED")); v != "" {
+		c.Immich.Enabled = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v := strings.TrimSpace(os.Getenv("IMMICH_API_URL")); v != "" {
+		c.Immich.APIURL = envServiceURL("IMMICH_API_URL", v)
+	}
+	if v := strings.TrimSpace(os.Getenv("IMMICH_API_KEY")); v != "" {
+		c.Immich.APIKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_LIBRARY_MAP")); v != "" {
+		c.Immich.LibraryMap = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_WEBHOOK_SECRET")); v != "" {
+		c.Immich.WebhookSecret = v
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_TIMEOUT_S")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.Immich.TimeoutS = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_SCAN_POLL_INTERVAL_S")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.Immich.ScanPollIntervalS = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_SCAN_MAX_WAIT_S")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			c.Immich.ScanMaxWaitS = n
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_MAX_HASH_MB")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if n == 0 {
+				c.Immich.MaxHashMB = -1 // explicit disable
+			} else if n > 0 {
+				c.Immich.MaxHashMB = n
+			}
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_SYNC_ALBUMS")); v != "" {
+		c.Immich.SyncAlbums = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_IMMICH_SYNC_SHARES")); v != "" {
+		c.Immich.SyncShares = v == "1" || strings.EqualFold(v, "true")
 	}
 	if v := os.Getenv("FILEX_SYNC_INTERVAL"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {

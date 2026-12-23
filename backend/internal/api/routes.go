@@ -53,6 +53,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/newdoc"
 	"github.com/brf-tech/filex/backend/internal/notify"
 	"github.com/brf-tech/filex/backend/internal/collabora"
+	"github.com/brf-tech/filex/backend/internal/immichbridge"
 	"github.com/brf-tech/filex/backend/internal/onlyoffice"
 	"github.com/brf-tech/filex/backend/internal/ops"
 	"github.com/brf-tech/filex/backend/internal/perm"
@@ -113,6 +114,7 @@ type Deps struct {
 	Share        *share.Service
 	OnlyOffice   *onlyoffice.Service
 	Collabora    *collabora.Service
+	Immich       *immichbridge.Service
 	Ops          *ops.Service
 	// Activity is the file activity log's writer and reader
 	// (internal/activity). Nil: the File activity page reads an empty log.
@@ -1460,6 +1462,11 @@ func BuildRouter(d *Deps) http.Handler {
 	r.Post("/wopi/files/{file_id}", colH.Lock)
 	r.Get("/wopi/files/{file_id}/contents", colH.GetFile)
 	r.Post("/wopi/files/{file_id}/contents", colH.PutFile)
+
+	// ────── Immich External Library bridge webhook (HMAC-SHA256 signed) ──────
+	if d.Immich != nil {
+		r.Post("/api/integrations/immich/webhook", d.Immich.HandleWebhook)
+	}
 
 	// ────── the reverse proxy's certificate questions ──────
 	// Answered to the proxy ITSELF only (handlers.TLSHooks): which names it

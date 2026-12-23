@@ -21,6 +21,7 @@ All deployment manifests in this pruned `filex` v0.72.0 repository live under `d
 - **[03 — NAS Mounts, Per-User SMB, ACLs & Sentinel Guards](guides/03-nas-and-smb.md)**
 - **[04 — WireGuard VPN, Reverse Proxies, Cookies & TLS/HSTS/CSP](guides/04-reverse-proxy-and-vpn.md)**
 - **[05 — Operations, Key Rotation, Backups & Troubleshooting](guides/05-operations-and-troubleshooting.md)**
+- **[Immich External Library Bridge (ADRs, Glossary & Config)](IMMICH-BRIDGE.md)**
 
 ## TrueNAS Custom App End-to-End Runbook
 

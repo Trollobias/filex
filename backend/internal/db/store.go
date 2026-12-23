@@ -453,6 +453,14 @@ type Store interface {
 	TouchUserSMBCredentialVerified(ctx context.Context, userID int64, at time.Time) error
 	CountUserSMBCredentials(ctx context.Context) (int64, error)
 
+	// Immich Snapshot & Replay bridge queue (migration 00153). Written once
+	// for every engine (ImmichBridgeSQL).
+	CreateImmichBridgeJob(ctx context.Context, in *model.ImmichBridgeJob) (*model.ImmichBridgeJob, error)
+	GetImmichBridgeJobByDedupe(ctx context.Context, dedupeKey string) (*model.ImmichBridgeJob, error)
+	MarkLatestImmichSnapshotQueued(ctx context.Context, storageID int64, oldRel, newRel string) (int64, error)
+	ListImmichBridgeJobsByStatus(ctx context.Context, status string, limit int) ([]*model.ImmichBridgeJob, error)
+	UpdateImmichBridgeJobStatus(ctx context.Context, id int64, status string, attempts int, lastError string) error
+
 	// Storage plugins (migration 00029) — the admin's registration of an
 	// out-of-process storage driver; see internal/plugin. Runtime state is
 	// NOT here (the manager re-derives it by starting the plugin).

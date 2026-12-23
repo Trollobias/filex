@@ -351,6 +351,7 @@ func OnFileDeleted(ctx context.Context, storageID int64, path, name, origin stri
 // {"rename": true}).
 func OnFileMoved(ctx context.Context, storageID int64, oldPath, newPath, name, origin string, meta ...map[string]any) {
 	recordMoved(ctx, storageID, oldPath, newPath, origin, meta)
+	notifyImmichMoved(ctx, storageID, oldPath, newPath)
 	m := mergeMeta(origin, meta)
 	m["from"] = oldPath
 	m["to"] = newPath

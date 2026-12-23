@@ -54,6 +54,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/notify"
 	"github.com/brf-tech/filex/backend/internal/officeengine"
 	"github.com/brf-tech/filex/backend/internal/collabora"
+	"github.com/brf-tech/filex/backend/internal/immichbridge"
 	"github.com/brf-tech/filex/backend/internal/onlyoffice"
 	"github.com/brf-tech/filex/backend/internal/ops"
 	"github.com/brf-tech/filex/backend/internal/perm"
@@ -82,6 +83,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/storage"
 	syncpkg "github.com/brf-tech/filex/backend/internal/sync"
 	"github.com/brf-tech/filex/backend/internal/templates"
+	"github.com/brf-tech/filex/backend/internal/writehook"
 	"github.com/brf-tech/filex/backend/internal/tenancy"
 	"github.com/brf-tech/filex/backend/internal/tenant"
 	"github.com/brf-tech/filex/backend/internal/tenantdomain"
@@ -1693,6 +1695,11 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 		// What filex's own ACME last did per address, for the tenant screen.
 		srvObj.domains.ACME = &tenantdomain.ACMEStatus{}
 	}
+	immichSvc := immichbridge.NewService(store, &cfg)
+	writehook.ConfigureImmich(immichSvc.BeforeMove, immichSvc.AfterMove, immichSvc.AfterCopy, immichSvc.SyncGrantChange)
+	if immichSvc.Enabled {
+		go immichSvc.RunWorker(ctx)
+	}
 	deps := &api.Deps{
 		// The apps' route addresses, shared with filex's own TLS (ACME's
 		// host policy reads shortlink.Live).
@@ -1712,6 +1719,7 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 		Share:                    shareSvc,
 		OnlyOffice:               ooSvc,
 		Collabora:                collabora.NewService(store, cfg, resolver),
+		Immich:                   immichSvc,
 		Ops:                      opsSvc,
 		Activity:                 fileActivity,
 		Doctor:                   newDoctorHandler(doctorCfg, dbDrv, sqlDB, store),

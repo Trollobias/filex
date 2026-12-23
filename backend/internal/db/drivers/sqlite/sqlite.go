@@ -159,6 +159,8 @@ func newStore(sqlDB *sql.DB, mysql bool) *Store {
 	s.UploaderSQL = &db.UploaderSQL{Pool: sqlDB}
 	// Per-user SMB credential vault (00152), times are unix seconds.
 	s.UserSMBCredentialSQL = &db.UserSMBCredentialSQL{Pool: sqlDB}
+	// Immich Snapshot & Replay bridge queue (00153).
+	s.ImmichBridgeSQL = &db.ImmichBridgeSQL{Pool: sqlDB}
 	// Templates an administrator replaced (00137), the same way; times are
 	// unix seconds.
 	s.TemplateSQL = &db.TemplateSQL{Pool: sqlDB}
@@ -230,6 +232,9 @@ type Store struct {
 	// Per-user SMB credential vault (internal/db smb_credentials_sql.go,
 	// migration 00152).
 	*db.UserSMBCredentialSQL
+	// Immich Snapshot & Replay bridge queue (internal/db immich_bridge_sql.go,
+	// migration 00153).
+	*db.ImmichBridgeSQL
 	// The templates an administrator replaced (internal/db templates_sql.go,
 	// migration 00137).
 	*db.TemplateSQL

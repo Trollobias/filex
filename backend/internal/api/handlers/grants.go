@@ -28,6 +28,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/tenant"
 	"github.com/brf-tech/filex/backend/internal/tenanturl"
 	"github.com/brf-tech/filex/backend/internal/trash"
+	"github.com/brf-tech/filex/backend/internal/writehook"
 	"github.com/brf-tech/filex/backend/internal/writegate"
 )
 
@@ -406,6 +407,11 @@ func (h *Grants) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	// #196 - the person's open explorers ask their menu answers again.
 	emitAccessChanged(req.UserID)
+	if req.UserID > 0 {
+		if targetUser, uerr := h.Store.GetUser(r.Context(), req.UserID); uerr == nil && targetUser != nil {
+			writehook.OnGrantChanged(r.Context(), st.ID, rel, targetUser.Email, string(req.Level), false)
+		}
+	}
 	writeJSON(w, http.StatusOK, g)
 }
 
