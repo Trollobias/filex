@@ -74,4 +74,18 @@ func TestUsers_CreateLocalAccount(t *testing.T) {
 	status, out = create(`{"email":"pat@partner.example","role":"user","password":"s3cret-pass-1","allow_directory_email":true}`)
 	require.Equal(t, http.StatusOK, status, out)
 	assert.Equal(t, model.AuthSourceLocal, out["auth_source"])
+
+	// Duplicate email returns 409 Conflict with field=email and no sensitive fields.
+	status, out = create(`{"email":"jane.doe@corp.example","role":"user","password":"s3cret-pass-1"}`)
+	assert.Equal(t, http.StatusConflict, status)
+	assert.Equal(t, "email_taken", out["error"])
+	assert.Equal(t, "email", out["field"])
+	assert.Nil(t, out["password_hash"])
+
+	// No password (e.g., pre-provisioned SSO/API account) succeeds with empty PasswordHash.
+	status, out = create(`{"email":"nopw@corp.example","role":"viewer"}`)
+	require.Equal(t, http.StatusOK, status, out)
+	noPwUser, err := store.GetUserByEmail(ctx, "nopw@corp.example")
+	require.NoError(t, err)
+	assert.Empty(t, noPwUser.PasswordHash)
 }

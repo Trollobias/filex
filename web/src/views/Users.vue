@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import { Plus, Trash2, Pencil, KeyRound, RefreshCcw, Eye, EyeOff, Wand2 } from 'lucide-vue-next';
@@ -615,17 +615,37 @@ async function submitCreate(another = false, anyway = false) {
         toast.error(t('users.add.groupNotSet', { group: g?.name ?? `#${gid}`, error: extractError(e, t('errors.generic')) }));
       }
     }
-    if (customId || newGroups.value.length) await Promise.all([load(), loadCustom()]);
+    if (customId || newGroups.value.length) {
+      await Promise.all([load(), loadCustom()]);
+    } else {
+      await users.fetch({
+        q: q.value || undefined,
+        role: undefined,
+        page: page.value,
+        page_size: pageSize,
+      });
+    }
     if (created.invite?.emailed) toast.success(t('users.add.invitedOk', { email }));
-    else toast.success(t('users.createdOk'));
+    else toast.success(t('users.add.createdUser', { email }));
     if (created.invite && !created.invite.emailed && created.invite.temp_password) {
       // No mail could go out: the first password, once, for passing on.
       invited.value = { email, password: created.invite.temp_password };
       resetCreate();
       return;
     }
-    if (another) resetCreate();
-    else showCreate.value = false;
+    if (another) {
+      resetCreate();
+      await nextTick();
+      document.querySelector<HTMLInputElement>('input[name="new-user-email"]')?.focus();
+    } else {
+      resetCreate();
+      newRole.value = 'viewer';
+      newAccess.value = 'password';
+      newGroups.value = [];
+      quotaTouched.value = false;
+      newQuota.value = null;
+      showCreate.value = false;
+    }
   } catch (e: unknown) {
     const body = (e as { response?: { data?: { error?: string; directory?: string; label?: string; message?: string } } })?.response?.data;
     if (body?.error === 'directory_email') {
@@ -633,8 +653,15 @@ async function submitCreate(another = false, anyway = false) {
       return;
     }
     const refusal = refusalField(e);
-    if (refusal) createRefusal.value = refusal;
-    else createFailure.value = extractError(e, t('errors.generic'));
+    if (refusal) {
+      createRefusal.value = refusal;
+    } else if (body?.error === 'email_taken') {
+      createRefusal.value = { field: 'email', message: body.message || t('users.add.emailTaken') };
+    } else if (body?.error === 'username_taken') {
+      createRefusal.value = { field: 'username', message: body.message || t('users.add.usernameTaken') };
+    } else {
+      createFailure.value = extractError(e, t('errors.generic'));
+    }
   } finally {
     creating.value = false;
   }

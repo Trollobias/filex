@@ -337,17 +337,81 @@ describe('Add user: a local account', () => {
     expect(usersApi.create).toHaveBeenLastCalledWith(expect.objectContaining({ allow_directory_email: true }));
   });
 
-  it('Create and add another keeps the dialog open, empty, with the same role and access', async () => {
+  it('Create shows User created toast, refreshes list, resets form, and closes modal', async () => {
+    usersApi.create.mockResolvedValue({ id: 9, email: 'fresh@corp.example', username: 'fresh' });
+    const w = await openAdd();
+    const listCallsBefore = usersApi.list.mock.calls.length;
+    await w.find('input[name="new-user-email"]').setValue('fresh@corp.example');
+    await w.find('input[name="new-user-name"]').setValue('Fresh User');
+    await w.find('input[name="new-user-username"]').setValue('fresh');
+    await w.find('input[name="new-user-password"]').setValue('s3cret-pass-1');
+    await byTestId(w, 'user-create').trigger('click');
+    await flushPromises();
+
+    expect(useToastStore().toasts.map((x) => x.message)).toContain('User created: fresh@corp.example');
+    expect(usersApi.list.mock.calls.length).toBeGreaterThan(listCallsBefore);
+    expect(w.find('dialog').attributes('open')).toBeUndefined();
+    expect(inputValue(w, 'new-user-email')).toBe('');
+    expect(inputValue(w, 'new-user-name')).toBe('');
+    expect(inputValue(w, 'new-user-username')).toBe('');
+    expect(inputValue(w, 'new-user-password')).toBe('');
+  });
+
+  it('Create and add another shows toast, refreshes list, clears fields, focuses Email, and keeps dialog open', async () => {
     usersApi.create.mockResolvedValue({ id: 9, email: 'new@corp.example' });
     const w = await openAdd();
+    const listCallsBefore = usersApi.list.mock.calls.length;
     await w.find('input[name="new-user-email"]').setValue('new@corp.example');
+    await w.find('input[name="new-user-name"]').setValue('New Person');
     await byTestId(w, 'user-create-access-invite').trigger('click');
     await byTestId(w, 'user-create-another').trigger('click');
     await flushPromises();
     expect(usersApi.create).toHaveBeenCalledTimes(1);
+    expect(usersApi.list.mock.calls.length).toBeGreaterThan(listCallsBefore);
+    expect(useToastStore().toasts.map((x) => x.message)).toContain('User created: new@corp.example');
     expect(byTestId(w, 'user-create-form').exists()).toBe(true);
+    expect(w.find('dialog').attributes('open')).toBe('');
     expect(inputValue(w, 'new-user-email')).toBe('');
+    expect(inputValue(w, 'new-user-name')).toBe('');
+    expect(document.activeElement).toBe(w.find('input[name="new-user-email"]').element);
     expect(byTestId(w, 'user-create-access-invite').attributes('aria-checked')).toBe('true');
+  });
+
+  it('surfaces duplicate email and duplicate username 409 errors visibly and preserves form inputs', async () => {
+    usersApi.create.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { error: 'email_taken', field: 'email', message: 'ada@local is already registered.' },
+      },
+    });
+    const w = await openAdd();
+    await w.find('input[name="new-user-email"]').setValue('ada@local');
+    await w.find('input[name="new-user-name"]').setValue('Ada Duplicate');
+    await w.find('input[name="new-user-password"]').setValue('s3cret-pass-1');
+    await byTestId(w, 'user-create').trigger('click');
+    await flushPromises();
+
+    expect(w.find('dialog').attributes('open')).toBe('');
+    expect(w.text()).toContain('ada@local is already registered.');
+    expect(inputValue(w, 'new-user-email')).toBe('ada@local');
+    expect(inputValue(w, 'new-user-name')).toBe('Ada Duplicate');
+    expect(inputValue(w, 'new-user-password')).toBe('s3cret-pass-1');
+
+    usersApi.create.mockRejectedValueOnce({
+      response: {
+        status: 409,
+        data: { error: 'username_taken' },
+      },
+    });
+    await w.find('input[name="new-user-email"]').setValue('unique@corp.example');
+    await w.find('input[name="new-user-username"]').setValue('ada');
+    await byTestId(w, 'user-create').trigger('click');
+    await flushPromises();
+
+    expect(w.find('dialog').attributes('open')).toBe('');
+    expect(w.text()).toContain(en.users.add.usernameTaken);
+    expect(inputValue(w, 'new-user-email')).toBe('unique@corp.example');
+    expect(inputValue(w, 'new-user-username')).toBe('ada');
   });
 });
 

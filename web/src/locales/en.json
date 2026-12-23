@@ -817,6 +817,9 @@
       "shownOnce": "It is shown only now. They can change it after signing in.",
       "addAnother": "Add another",
       "createAnother": "Create and add another",
+      "createdUser": "User created: {email}",
+      "emailTaken": "An account with that email already exists.",
+      "usernameTaken": "That username is already taken.",
       "createAnyway": "Make a local account anyway",
       "openDirectory": "Sync {directory}",
       "roleHint": {
