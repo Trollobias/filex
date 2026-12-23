@@ -151,6 +151,7 @@ describe('the access level: three buttons side by side, each saying what it mean
     });
     await flushPromises();
 
+    expect(w.get('[data-testid="share-add-level-label"]').text()).toBe(en['access.ui.role_for_new']);
     const add = w.get('[data-testid="share-add-level"]');
     expect(add.attributes('role')).toBe('radiogroup');
     expect(add.classes()).toContain('fe-choice--segmented');

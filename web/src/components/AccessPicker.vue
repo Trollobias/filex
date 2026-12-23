@@ -156,16 +156,21 @@ function onEnter() {
           {{ t('storages.access.noMatch') }}
         </p>
       </div>
-      <ChoiceButtons
-        :options="levelChoices"
-        :model-value="level"
-        segmented
-        :disabled="disabled"
-        :aria-label="t('grants.level')"
-        :testid="`${testid}-level`"
-        :testid-prefix="`${testid}-level`"
-        @update:model-value="(v: string | string[]) => (level = v as AccessLevel)"
-      />
+      <div class="flex items-center gap-2">
+        <span class="text-xs font-medium text-zinc-600 dark:text-zinc-300" :data-testid="`${testid}-level-label`">
+          {{ t('storages.access.roleForNew') }}
+        </span>
+        <ChoiceButtons
+          :options="levelChoices"
+          :model-value="level"
+          segmented
+          :disabled="disabled"
+          :aria-label="t('grants.level')"
+          :testid="`${testid}-level`"
+          :testid-prefix="`${testid}-level`"
+          @update:model-value="(v: string | string[]) => (level = v as AccessLevel)"
+        />
+      </div>
     </div>
     <p v-if="blocker" class="text-xs text-amber-700 dark:text-amber-400" :data-testid="`${testid}-blocker`">
       {{ blocker }}

@@ -84,12 +84,92 @@ describe('Folder access', () => {
     w.unmount();
   });
 
-  it('keeps the Grant access button visible but greyed out with an explanation notice', async () => {
+  it('opens the Grant access modal, browses folders, and submits POST /files/permissions', async () => {
+    const { api } = await import('@/api/client');
+    const getSpy = vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/admin/storages') {
+        return { data: [{ id: 1, name: 'alpha', driver: 'smb', enabled: true, rbac_enabled: true }] };
+      }
+      if (url === '/files/manager') {
+        return { data: { files: [{ basename: 'Team', relativePath: 'Team', type: 'dir' }] } };
+      }
+      if (url === '/files/permissions/users') {
+        return { data: { users: [{ id: 5, email: 'alice@example.com', display_name: 'Alice', role: 'user' }] } };
+      }
+      if (url === '/files/permissions/groups') {
+        return { data: { groups: [] } };
+      }
+      return { data: {} };
+    });
+    const postSpy = vi.spyOn(api, 'post').mockResolvedValue({ data: { id: 11 } });
+
     const w = await page();
+    const btn = w.get('[data-testid="grants-add-button"]');
+    expect(btn.attributes('disabled')).toBeUndefined();
+    await btn.trigger('click');
+    await flushPromises();
+
+    expect(w.find('[data-testid="grants-add-modal"]').exists()).toBe(true);
+    expect(w.get('[data-testid="grants-modal-role-label"]').text()).toBe(en.grants.roleLabel);
+
+    await w.get('[data-testid="grants-modal-dir-Team"]').trigger('click');
+    await flushPromises();
+    expect((w.get('[data-testid="grants-modal-path"] input').element as HTMLInputElement).value).toBe('Team');
+
+    await w.get('[data-testid="grants-modal-person-search"] input').trigger('focus');
+    await flushPromises();
+    await w.get('[data-testid="grants-modal-person-option-u5"]').trigger('click');
+    await w.get('[data-testid="grants-modal-level-editor"]').trigger('click');
+    await w.get('[data-testid="grants-modal-submit"]').trigger('click');
+    await flushPromises();
+
+    expect(postSpy).toHaveBeenCalledWith('/files/permissions', {
+      path: 'alpha://Team',
+      user_id: 5,
+      level: 'editor',
+    });
+    getSpy.mockRestore();
+    postSpy.mockRestore();
+    w.unmount();
+  });
+
+  it('disables Grant access with a clear notice when the user lacks share.users', async () => {
+    const { useAuthStore } = await import('@/stores/auth');
+    setActivePinia(createPinia());
+    const auth = useAuthStore();
+    auth.user = { id: 99, email: 'auditor@example.com', role: 'user' } as never;
+    auth.permissions = ['admin.grants'];
+
+    const i18n = createI18n({ legacy: false, locale: 'en', fallbackLocale: 'en', messages: { en, tr } });
+    const w = mount(AdminGrants, { global: { plugins: [i18n] }, attachTo: document.body });
+    await flushPromises();
+
     const btn = w.get('[data-testid="grants-add-button"]');
     expect(btn.attributes('disabled')).toBeDefined();
     expect(btn.attributes('aria-disabled')).toBe('true');
-    expect(w.get('[data-testid="grants-create-notice"]').text()).toContain(en.grants.createUnsupported);
+    expect(w.get('[data-testid="grants-no-permission-notice"]').text()).toContain(en.grants.addModalNoPermission);
+    w.unmount();
+  });
+
+  it('renders Open in Files deep links when /explore is registered', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router');
+    setActivePinia(createPinia());
+    const i18n = createI18n({ legacy: false, locale: 'en', fallbackLocale: 'en', messages: { en, tr } });
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/grants', component: { template: '<div />' } },
+        { path: '/explore', component: { template: '<div />' } },
+      ],
+    });
+    await router.push('/grants');
+    await router.isReady();
+    const w = mount(AdminGrants, { global: { plugins: [i18n, router] }, attachTo: document.body });
+    await flushPromises();
+
+    const links = w.findAll('[data-testid="grant-files-link"]').map((l) => l.attributes('href') ?? '');
+    expect(links).toContain('/explore?storage=alpha');
+    expect(links.some((h) => h.includes('select=alpha://Team') || h.includes('select=alpha%3A%2F%2FTeam'))).toBe(true);
     w.unmount();
   });
 });

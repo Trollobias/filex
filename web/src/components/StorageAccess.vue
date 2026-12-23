@@ -392,9 +392,18 @@ async function enable() {
         </template>
       </DataTable>
 
-      <p class="text-xs text-zinc-500 dark:text-zinc-400">
-        {{ t('storages.access.folderGrants') }}
-        <RouterLink to="/grants" class="underline" data-testid="storage-access-folder-grants">{{ t('grants.title') }}</RouterLink>
+      <p class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500 dark:text-zinc-400">
+        <span>
+          {{ t('storages.access.folderGrants') }}
+          <RouterLink to="/grants" class="underline" data-testid="storage-access-folder-grants">{{ t('grants.title') }}</RouterLink>
+        </span>
+        <RouterLink
+          :to="{ path: '/explore', query: { storage: storageName } }"
+          class="underline text-brand-600 dark:text-brand-400"
+          data-testid="storage-access-open-files"
+        >
+          {{ t('storages.access.openInFiles') }}
+        </RouterLink>
       </p>
     </div>
 

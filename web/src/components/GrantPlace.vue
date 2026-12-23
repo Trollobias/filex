@@ -9,16 +9,16 @@
  * marked "In the trash" and links the trash entry, where the item can be
  * restored (and its access with it). Such a grant can only be revoked.
  */
-import { computed } from 'vue';
+import { computed, inject } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { RouterLink } from 'vue-router';
+import { RouterLink, routerKey } from 'vue-router';
 
 import Badge from '@/components/ui/Badge.vue';
 import { grantPlace, isWholeStorage, type GrantPlaceLike } from '@/lib/grantPlace';
 
 const props = withDefaults(
   defineProps<{
-    grant: GrantPlaceLike & { is_dir?: boolean };
+    grant: GrantPlaceLike & { is_dir?: boolean; storage_name?: string };
     /** Name the storage too (`alpha://Team`), for a table with no storage
      *  column of its own. */
     storage?: boolean;
@@ -29,6 +29,8 @@ const props = withDefaults(
 );
 
 const { t } = useI18n();
+const router = inject(routerKey, null);
+const hasExplore = computed(() => Boolean(router && router.resolve('/explore').matched.length > 0));
 
 const whole = computed(() => isWholeStorage(props.grant));
 const text = computed(() =>
@@ -45,6 +47,14 @@ const entryLink = computed(() =>
       }
     : null,
 );
+const filesLink = computed(() => {
+  if (props.grant.in_trash || !props.grant.storage_name || !hasExplore.value) return null;
+  if (whole.value) {
+    return { path: '/explore', query: { storage: props.grant.storage_name } };
+  }
+  const rel = props.grant.path_prefix.replace(/^\/+/, '');
+  return { path: '/explore', query: { select: `${props.grant.storage_name}://${rel}` } };
+});
 </script>
 
 <template>
@@ -52,6 +62,13 @@ const entryLink = computed(() =>
     <Badge v-if="whole && !storage" tone="brand" size="xs" data-testid="grant-whole-storage">{{ t('grants.wholeStorage') }}</Badge>
     <span v-else class="tbl-mono"
       ><bdi>{{ text }}</bdi><span v-if="dirMark && grant.is_dir && !whole">/…</span></span
+    >
+    <RouterLink
+      v-if="filesLink"
+      :to="filesLink"
+      class="text-xs text-brand-600 hover:underline dark:text-brand-400"
+      data-testid="grant-files-link"
+      >{{ t('grants.openInFiles') }}</RouterLink
     >
     <template v-if="grant.in_trash">
       <Badge tone="amber" size="xs" data-testid="grant-in-trash" :title="t('grants.inTrashHint')">{{ t('grants.inTrash') }}</Badge>

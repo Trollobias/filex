@@ -93,6 +93,7 @@ async function mountEdit(locale = 'en') {
       { path: '/storages', name: 'storages', component: { template: '<div />' } },
       { path: '/storages/:id', name: 'storages.edit', component: { template: '<div />' } },
       { path: '/grants', name: 'grants', component: { template: '<div />' } },
+      { path: '/explore', name: 'explore', component: { template: '<div />' } },
     ],
   });
   await router.push('/storages/7');
@@ -142,6 +143,8 @@ describe('the Access section, per-item access control on', () => {
     expect(w.find('[data-testid="storage-access-rbac-off"]').exists()).toBe(false);
     // The folder grants are elsewhere, and the page says where.
     expect(w.get('[data-testid="storage-access-folder-grants"]').attributes('href')).toContain('/grants');
+    expect(w.get('[data-testid="storage-access-open-files"]').attributes('href')).toContain('/explore?storage=medya');
+    expect(w.get('[data-testid="storage-access-add-level-label"]').text()).toBe(en.storages.access.roleForNew);
     w.unmount();
   });
 

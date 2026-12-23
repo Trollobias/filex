@@ -1278,6 +1278,7 @@ async function nativeShare(body: SheetWords | null) {
                       </li>
                     </ul>
                   </div>
+                  <span class="fe-share__hint" data-testid="share-add-level-label">{{ t('access.ui.role_for_new') }}</span>
                   <ChoiceButtons
                     class="fe-share__level"
                     :options="levelChoices"
