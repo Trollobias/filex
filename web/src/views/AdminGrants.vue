@@ -3,9 +3,10 @@
 // what level, on which path, in which storage — a person, or a group (every
 // member of it). Admin can revoke any grant. A grant on something in the trash
 // is listed where the item came from, marked and linked (GrantPlace, #403).
-import { computed, onMounted, ref } from 'vue';
+import { computed, inject, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { Trash2, ShieldCheck } from 'lucide-vue-next';
+import { RouterLink, routerKey } from 'vue-router';
+import { Plus, ShieldAlert, ShieldCheck } from 'lucide-vue-next';
 
 import { AdminGrantsApi, type AdminGrant } from '@/api/grants';
 import { grantPlace, isWholeStorage } from '@/lib/grantPlace';
@@ -117,6 +118,9 @@ function rowActions(row: AdminGrant): ContextAction[] {
 function onRowAction(key: string, row: AdminGrant) {
   if (key === 'revoke') revoke(row);
 }
+
+const router = inject(routerKey, null);
+const hasRoute = (path: string) => Boolean(router && router.resolve(path).matched.length > 0);
 </script>
 
 <template>
@@ -127,6 +131,30 @@ function onRowAction(key: string, row: AdminGrant) {
           <ShieldCheck class="h-5 w-5" /> {{ t('grants.title') }}
         </h1>
         <p class="text-sm text-zinc-500 dark:text-zinc-400">{{ t('grants.subtitle') }}</p>
+      </div>
+      <Button
+        size="sm"
+        disabled
+        aria-disabled="true"
+        class="opacity-60 cursor-not-allowed"
+        :title="t('grants.createUnsupported')"
+        data-testid="grants-add-button"
+      >
+        <Plus class="h-4 w-4" /> {{ t('grants.addDisabled') }}
+      </Button>
+    </div>
+
+    <div
+      class="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300"
+      data-testid="grants-create-notice"
+    >
+      <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
+      <div class="space-y-1">
+        <p>{{ t('grants.createUnsupported') }}</p>
+        <p v-if="hasRoute('/storages') || hasRoute('/files')" class="flex flex-wrap gap-3 font-medium">
+          <RouterLink v-if="hasRoute('/storages')" to="/storages" class="underline" data-testid="grants-link-storages">{{ t('nav.storages') }}</RouterLink>
+          <RouterLink v-if="hasRoute('/files')" to="/files" class="underline" data-testid="grants-link-files">{{ t('nav.files') }}</RouterLink>
+        </p>
       </div>
     </div>
 
@@ -164,5 +192,13 @@ function onRowAction(key: string, row: AdminGrant) {
         <Badge :tone="levelTone((row as AdminGrant).level)">{{ (row as AdminGrant).level }}</Badge>
       </template>
     </DataTable>
+
+    <div
+      v-if="!loading && grants.length === 0"
+      class="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-xs text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400"
+      data-testid="grants-empty-guidance"
+    >
+      {{ t('grants.emptyHint') }}
+    </div>
   </div>
 </template>

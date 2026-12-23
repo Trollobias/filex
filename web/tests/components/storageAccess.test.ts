@@ -29,6 +29,7 @@ const calls: Call[] = [];
 const state = {
   rbac: true,
   direct: [] as Array<Record<string, unknown>>,
+  listError: null as unknown,
 };
 
 vi.mock('@/api/client', () => ({
@@ -44,7 +45,10 @@ vi.mock('@/api/client', () => ({
           },
         };
       }
-      if (url === '/files/permissions') return { data: { storage_rbac: state.rbac, direct: state.direct, inherited: [] } };
+      if (url === '/files/permissions') {
+        if (state.listError) throw state.listError;
+        return { data: { storage_rbac: state.rbac, direct: state.direct, inherited: [] } };
+      }
       if (url === '/files/permissions/users') {
         return { data: { users: [{ id: 5, email: 'alice@example.com', display_name: 'Alice', role: 'user' }] } };
       }
@@ -198,12 +202,15 @@ describe('the Access section, per-item access control off', () => {
     state.rbac = false;
   });
 
-  it('offers no picker, says why, and offers to turn it on in place', async () => {
+  it('keeps the picker visible but greyed out with a blocker notice, and offers to turn RBAC on in place', async () => {
     const w = await mountEdit('tr');
     const off = w.get('[data-testid="storage-access-rbac-off"]');
     expect(off.text()).toContain(tr.storages.access.rbacOff);
     expect(w.get('[data-testid="storage-access-enable"]').text()).toBe('Öğe bazlı erişimi aç');
-    expect(w.find('[data-testid="storage-access-add"]').exists()).toBe(false);
+    const picker = w.get('[data-testid="storage-access-add"]');
+    expect(picker.attributes('aria-disabled')).toBe('true');
+    expect(w.get('[data-testid="storage-access-add-search"] input').attributes('disabled')).toBeDefined();
+    expect(w.get('[data-testid="storage-access-add-blocker"]').text()).toContain(en.storages.access.blockedRbacOff);
     w.unmount();
   });
 
@@ -231,6 +238,7 @@ describe('the Access section, per-item access control off', () => {
     ]);
     expect(w.find('[data-testid="storage-access-rbac-off"]').exists(), 'the section follows').toBe(false);
     expect(w.find('[data-testid="storage-access-add"]').exists()).toBe(true);
+    expect(w.find('[data-testid="storage-access-add"]').attributes('aria-disabled')).toBeUndefined();
 
     // The form's switch followed: saving the form keeps it on.
     calls.length = 0;
@@ -238,6 +246,34 @@ describe('the Access section, per-item access control off', () => {
     await flushPromises();
     const save = writes().find((c) => c.method === 'patch' && c.url === '/admin/storages/7');
     expect(save?.body?.rbac_enabled).toBe(true);
+    w.unmount();
+  });
+});
+
+describe('the Access section, blocked states (always-visible)', () => {
+  it('greys out the picker and shows a detailed error + Retry when loading permissions fails (e.g. 428 vault_required)', async () => {
+    state.listError = { response: { status: 428, data: { error: 'vault_required' } } };
+    try {
+      const w = await mountEdit();
+      expect(w.get('[data-testid="storage-access-add"]').attributes('aria-disabled')).toBe('true');
+      expect(w.get('[data-testid="storage-access-add-blocker"]').text()).toContain(en.storages.access.blockedVault);
+      expect(w.get('[data-testid="storage-access-error"]').text()).toContain(en.storages.access.blockedVault);
+      expect(w.find('[data-testid="storage-access-retry"]').exists()).toBe(true);
+      w.unmount();
+    } finally {
+      state.listError = null;
+    }
+  });
+
+  it('greys out the picker when the signed-in user lacks share.users permission', async () => {
+    const { useAuthStore } = await import('@/stores/auth');
+    const auth = useAuthStore();
+    auth.user = { id: 99, email: 'viewer@example.com', role: 'user' } as never;
+    auth.permissions = [];
+
+    const w = await mountEdit();
+    expect(w.get('[data-testid="storage-access-add"]').attributes('aria-disabled')).toBe('true');
+    expect(w.get('[data-testid="storage-access-add-blocker"]').text()).toContain(en.storages.access.blockedPermission);
     w.unmount();
   });
 });

@@ -42,6 +42,7 @@ import {
 } from '@/api/storageAccess';
 import { extractError } from '@/api/client';
 import type { StorageRef } from '@/api/types';
+import { useAuthStore } from '@/stores/auth';
 import { useStoragesStore } from '@/stores/storages';
 import { useToastStore } from '@/stores/toast';
 import AccessPicker from '@/components/AccessPicker.vue';
@@ -58,6 +59,7 @@ const props = defineProps<{
 const emit = defineEmits<{ (e: 'rbac-enabled', storage: StorageRef): void }>();
 
 const { t } = useI18n();
+const auth = useAuthStore();
 const toast = useToastStore();
 const storages = useStoragesStore();
 
@@ -65,14 +67,51 @@ type Row = StorageAssignment & { row_key: string };
 const rows = ref<Row[]>([]);
 const loading = ref(true);
 const busy = ref(false);
+const loadError = ref('');
+const loadStatus = ref<number | null>(null);
+const actionError = ref('');
+
+function statusOf(e: unknown): number | null {
+  if (typeof e === 'object' && e !== null && 'response' in e) {
+    const resp = (e as { response?: { status?: number } }).response;
+    if (typeof resp?.status === 'number') return resp.status;
+  }
+  return null;
+}
+
+const lacksCapability = computed(() => auth.user !== null && !auth.isAdmin && !auth.can('share.users'));
+
+const pickerDisabled = computed(
+  () => !props.rbacEnabled || loading.value || Boolean(loadError.value) || lacksCapability.value || busy.value,
+);
+
+const pickerBlocker = computed(() => {
+  if (lacksCapability.value || loadStatus.value === 403) return t('storages.access.blockedPermission');
+  if (loadStatus.value === 428) return t('storages.access.blockedVault');
+  if (loadError.value) return t('storages.access.blockedLoadError', { error: loadError.value });
+  if (!props.rbacEnabled) return t('storages.access.blockedRbacOff');
+  if (loading.value) return t('storages.access.blockedLoading');
+  return '';
+});
 
 async function load() {
   loading.value = true;
+  loadError.value = '';
+  loadStatus.value = null;
   try {
     const got = await StorageAccessApi.list(props.storageName);
     rows.value = got.assignments.map((a) => ({ ...a, row_key: accessKey(a.kind, a.id) }));
   } catch (e) {
-    toast.error(extractError(e, t('errors.generic')));
+    const status = statusOf(e);
+    loadStatus.value = status;
+    const msg =
+      status === 403
+        ? t('storages.access.blockedPermission')
+        : status === 428
+          ? t('storages.access.blockedVault')
+          : extractError(e, t('errors.generic'));
+    loadError.value = msg;
+    toast.error(msg);
   } finally {
     loading.value = false;
   }
@@ -106,12 +145,21 @@ function failed(names: string[]) {
 async function give(who: AccessCandidate, level: AccessLevel) {
   if (!ownerForGroupOk(who.kind, who.name, level)) return;
   busy.value = true;
+  actionError.value = '';
   try {
     await StorageAccessApi.assign(props.storageName, who, level);
     toast.success(t('storages.access.given'));
     await load();
   } catch (e) {
-    toast.error(extractError(e, t('errors.generic')));
+    const status = statusOf(e);
+    const msg =
+      status === 403
+        ? t('storages.access.blockedPermission')
+        : status === 428
+          ? t('storages.access.blockedVault')
+          : extractError(e, t('errors.generic'));
+    actionError.value = msg;
+    toast.error(msg);
   } finally {
     busy.value = false;
   }
@@ -262,11 +310,38 @@ async function enable() {
           <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
           <span>{{ t('storages.access.rbacOff') }}</span>
         </p>
-        <Button size="sm" data-testid="storage-access-enable" @click="openEnable">
+        <Button
+          size="sm"
+          :disabled="loading || lacksCapability"
+          :aria-disabled="loading || lacksCapability ? 'true' : undefined"
+          data-testid="storage-access-enable"
+          @click="openEnable"
+        >
           {{ t('storages.access.enable') }}
         </Button>
       </div>
-      <AccessPicker v-else testid="storage-access-add" :exclude="present" :disabled="busy" @pick="give" />
+
+      <div
+        v-if="loadError || actionError"
+        class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-rose-300 bg-rose-50 p-3 text-xs text-rose-800 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+        data-testid="storage-access-error"
+      >
+        <p class="flex min-w-0 flex-1 basis-64 items-start gap-2">
+          <ShieldAlert class="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{{ loadError || actionError }}</span>
+        </p>
+        <Button v-if="loadError" variant="outline" size="xs" :loading="loading" data-testid="storage-access-retry" @click="load">
+          {{ t('storages.access.retry') }}
+        </Button>
+      </div>
+
+      <AccessPicker
+        testid="storage-access-add"
+        :exclude="present"
+        :disabled="pickerDisabled"
+        :blocker="pickerBlocker"
+        @pick="give"
+      />
 
       <DataTable
         table-id="admin.storage.access"

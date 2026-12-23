@@ -52,5 +52,9 @@ services:
 
 Key deployment rules:
 - **Keep `/data` on SSD/NVMe:** SQLite, Bleve search indexes, thumbnails, and upload staging perform poorly on spinning-disk shares and must never live inside user/shared SMB datasets.
-- **Keep `no-new-privileges:true`:** The container entrypoint (`docker/entrypoint.sh`) `chown`s `/data` to `PUID:PGID` and drops privileges before executing `/usr/local/bin/filex`.
+- **Keep `no-new-privileges:true`:** The container entrypoint (`docker/entrypoint.sh`) `chown`s `/data` to `PUID:PGID` (`568:568`) and drops privileges before executing `/usr/local/bin/filex`.
+- **Align host mount paths (`local` vs. `smb`):**
+  - If your `local` storage expects `personA/`, `personB/`, etc. directly under `/mnt/media`, mount `/mnt/Server/medien/people:/mnt/media` (not `/mnt/Server/medien:/mnt/media/people`, which nests `people` at `/mnt/media/people/people`).
+  - Note that `FILEX_SMB_ROOT_MOUNT` is **not** a recognized environment variable in `backend/internal/config/config.go` and is ignored if set: `local` storages read their `path` field from the Storage UI, while `smb` storages connect over TCP/445 using `host`, `share`, and `root`.
+- **Avoid `environment:` shadowing:** Use `env_file: [/mnt/Server/Apps/data/sure/filex.env]` (`chmod 0600`) and do **not** re-declare `FILEX_SECRET_KEY: ${FILEX_SECRET_KEY:-}` under `environment:`.
 - **Disable unused protocols:** `FILEX_S3=0`, `FILEX_DAV=0`, `FILEX_SFTP=0`, `FILEX_FTPS=0`, `FILEX_NFS=0`, `FILEX_PLUGINS_DISABLED=1`, `FILEX_APP_PLUGINS_DISABLED=1`, and `FILEX_COEDIT=0` keep the HTTP/TCP attack surface minimal.

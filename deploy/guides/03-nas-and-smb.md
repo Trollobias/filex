@@ -41,6 +41,14 @@ Secret fields sealed at rest by `sealstore` (when `FILEX_SECRET_KEY` is configur
 - Directory listings are cached in RAM (`DirCache`, 15s TTL) keyed by `(storage_id, user_id, cred_gen, acl_version, cache_version, path)`.
 - Updating SMB credentials, changing file grants, or modifying user/group permissions immediately increments `credential_generation` or `acl_version`, evicts the user's pooled SMB sockets, and invalidates cached listings, search hits, and thumbnail/download access checks.
 
+### Granting Whole-Storage vs. Per-Folder Access
+
+- **Whole-storage access (`Storages → <storage> → Access`):**
+  1. Ensure **Per-item access control (`rbac_enabled`)** is enabled (either save it in the storage form or click **Enable per-item access control** in the Access section).
+  2. Focus or type in **Add a person or group…**, select the desired level (`Viewer` / `Editor` / `Owner`), and click a user/group from the dropdown (or press `Enter` on a unique/exact match) to assign immediately (`POST /api/files/permissions` on `<storage>://`).
+- **Per-folder / per-file access (`Explorer → Permissions`):** Open a folder or file in the web explorer and use its **Permissions** panel to grant user/group access to that specific path.
+- **Audit & revoke (`Dashboard → People & access → Folder access`):** Lists all existing whole-storage and per-folder grants for auditing and revocation (`GET`/`DELETE /api/admin/grants`); new grants are created from **Storages → Access** or **Explorer → Permissions**, not from this audit table.
+
 ---
 
 ## ZFS & Mount Sentinel Guards

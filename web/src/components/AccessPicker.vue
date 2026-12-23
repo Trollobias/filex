@@ -15,6 +15,7 @@ import { computed, onBeforeUnmount, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { ChoiceButtons, type ChoiceOption } from '@brftech/filex-core';
 
+import { extractError } from '@/api/client';
 import { StorageAccessApi, accessKey, levelFor, type AccessCandidate, type AccessLevel } from '@/api/storageAccess';
 import Badge from '@/components/ui/Badge.vue';
 import Input from '@/components/ui/Input.vue';
@@ -27,8 +28,10 @@ const props = withDefaults(
     /** People and groups already there (`accessKey`), left out of the list. */
     exclude?: string[];
     disabled?: boolean;
+    /** Detailed reason shown when the picker is disabled/blocked. */
+    blocker?: string;
   }>(),
-  { exclude: () => [], disabled: false },
+  { exclude: () => [], disabled: false, blocker: '' },
 );
 const emit = defineEmits<{ (e: 'pick', who: AccessCandidate, level: AccessLevel): void }>();
 
@@ -36,7 +39,8 @@ const { t } = useI18n();
 
 const query = ref('');
 const found = ref<AccessCandidate[]>([]);
-const asked = ref('');
+const asked = ref<string | null>(null);
+const searchError = ref('');
 const level = ref<AccessLevel>('viewer');
 
 const levelChoices = computed<ChoiceOption[]>(() =>
@@ -54,23 +58,32 @@ const shown = computed(() => found.value.filter((c) => !props.exclude.includes(a
 let pause: ReturnType<typeof setTimeout> | undefined;
 onBeforeUnmount(() => pause && clearTimeout(pause));
 
+function onFocus() {
+  if (props.disabled) return;
+  if (!query.value.trim() && asked.value === null) {
+    void ask('');
+  }
+}
+
 function lookUp(text: string | number | null) {
   const q = String(text ?? '').trim();
+  searchError.value = '';
   if (pause) clearTimeout(pause);
-  if (!q) {
-    found.value = [];
-    asked.value = '';
-    return;
-  }
-  pause = setTimeout(() => void ask(q), 180);
+  pause = setTimeout(() => void ask(q), q ? 180 : 0);
 }
 
 async function ask(q: string) {
+  searchError.value = '';
   let answer: AccessCandidate[] = [];
   try {
     answer = await StorageAccessApi.search(q);
-  } catch {
-    // Nothing to offer; typing again asks again.
+  } catch (e) {
+    if (query.value.trim() === q) {
+      searchError.value = extractError(e, t('storages.access.searchFailed'));
+      found.value = [];
+      asked.value = null;
+    }
+    return;
   }
   if (query.value.trim() !== q) return;
   found.value = answer;
@@ -78,52 +91,85 @@ async function ask(q: string) {
 }
 
 function choose(c: AccessCandidate) {
+  if (props.disabled) return;
   emit('pick', c, levelFor(c, level.value));
   query.value = '';
   found.value = [];
-  asked.value = '';
+  asked.value = null;
+  searchError.value = '';
+}
+
+function onEnter() {
+  if (props.disabled || !shown.value.length) return;
+  const q = query.value.trim().toLowerCase();
+  const exact = shown.value.find(
+    (c) => c.name.toLowerCase() === q || (c.detail && c.detail.toLowerCase() === q),
+  );
+  if (exact) {
+    choose(exact);
+  } else if (shown.value.length === 1) {
+    choose(shown.value[0]);
+  }
 }
 </script>
 
 <template>
-  <div class="flex flex-wrap items-start gap-2" :data-testid="testid">
-    <div class="relative min-w-0 flex-1 basis-56">
-      <Input
-        v-model="query"
-        type="search"
-        size="sm"
-        :placeholder="t('storages.access.search')"
+  <div
+    class="space-y-1.5"
+    :class="{ 'opacity-60 cursor-not-allowed': disabled }"
+    :aria-disabled="disabled ? 'true' : undefined"
+    :title="blocker || undefined"
+    :data-testid="testid"
+  >
+    <div class="flex flex-wrap items-start gap-2">
+      <div class="relative min-w-0 flex-1 basis-56">
+        <Input
+          v-model="query"
+          type="search"
+          size="sm"
+          :placeholder="t('storages.access.search')"
+          :disabled="disabled"
+          :aria-disabled="disabled ? 'true' : undefined"
+          :data-testid="`${testid}-search`"
+          @focus="onFocus"
+          @enter="onEnter"
+          @update:model-value="lookUp"
+        />
+        <ul v-if="shown.length && !disabled" class="row-box absolute z-10 mt-1 w-full rounded-lg shadow-lg">
+          <li v-for="c in shown" :key="accessKey(c.kind, c.id)">
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 px-3 py-2 text-start text-sm hover:bg-[var(--fe-bg-hover)]"
+              :data-testid="`${testid}-option-${accessKey(c.kind, c.id)}`"
+              @click="choose(c)"
+            >
+              <span class="truncate">{{ c.name }}</span>
+              <Badge v-if="c.kind === 'group'" size="xs" tone="brand">{{ t('grants.group') }}</Badge>
+              <span v-if="c.detail" class="truncate text-xs text-zinc-500"><bdi>{{ c.detail }}</bdi></span>
+            </button>
+          </li>
+        </ul>
+        <p v-else-if="searchError" class="mt-1 text-xs text-rose-600 dark:text-rose-400" :data-testid="`${testid}-error`">
+          {{ searchError }}
+        </p>
+        <p v-else-if="asked !== null && asked === query.trim()" class="mt-1 text-xs text-zinc-500" :data-testid="`${testid}-none`">
+          {{ t('storages.access.noMatch') }}
+        </p>
+      </div>
+      <ChoiceButtons
+        :options="levelChoices"
+        :model-value="level"
+        segmented
         :disabled="disabled"
-        :data-testid="`${testid}-search`"
-        @update:model-value="lookUp"
+        :aria-label="t('grants.level')"
+        :testid="`${testid}-level`"
+        :testid-prefix="`${testid}-level`"
+        @update:model-value="(v: string | string[]) => (level = v as AccessLevel)"
       />
-      <ul v-if="shown.length" class="row-box absolute z-10 mt-1 w-full rounded-lg shadow-lg">
-        <li v-for="c in shown" :key="accessKey(c.kind, c.id)">
-          <button
-            type="button"
-            class="flex w-full items-center gap-2 px-3 py-2 text-start text-sm hover:bg-[var(--fe-bg-hover)]"
-            :data-testid="`${testid}-option-${accessKey(c.kind, c.id)}`"
-            @click="choose(c)"
-          >
-            <span class="truncate">{{ c.name }}</span>
-            <Badge v-if="c.kind === 'group'" size="xs" tone="brand">{{ t('grants.group') }}</Badge>
-            <span v-if="c.detail" class="truncate text-xs text-zinc-500"><bdi>{{ c.detail }}</bdi></span>
-          </button>
-        </li>
-      </ul>
-      <p v-else-if="asked && asked === query.trim()" class="mt-1 text-xs text-zinc-500" :data-testid="`${testid}-none`">
-        {{ t('storages.access.noMatch') }}
-      </p>
     </div>
-    <ChoiceButtons
-      :options="levelChoices"
-      :model-value="level"
-      segmented
-      :disabled="disabled"
-      :aria-label="t('grants.level')"
-      :testid="`${testid}-level`"
-      :testid-prefix="`${testid}-level`"
-      @update:model-value="(v: string | string[]) => (level = v as AccessLevel)"
-    />
+    <p v-if="blocker" class="text-xs text-amber-700 dark:text-amber-400" :data-testid="`${testid}-blocker`">
+      {{ blocker }}
+    </p>
+    <p v-else class="text-xs text-zinc-500 dark:text-zinc-400">{{ t('storages.access.searchHint') }}</p>
   </div>
 </template>

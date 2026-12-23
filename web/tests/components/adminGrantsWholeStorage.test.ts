@@ -83,4 +83,13 @@ describe('Folder access', () => {
     expect(grantsApi.remove).not.toHaveBeenCalled();
     w.unmount();
   });
+
+  it('keeps the Grant access button visible but greyed out with an explanation notice', async () => {
+    const w = await page();
+    const btn = w.get('[data-testid="grants-add-button"]');
+    expect(btn.attributes('disabled')).toBeDefined();
+    expect(btn.attributes('aria-disabled')).toBe('true');
+    expect(w.get('[data-testid="grants-create-notice"]').text()).toContain(en.grants.createUnsupported);
+    w.unmount();
+  });
 });
