@@ -52,6 +52,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/model"
 	"github.com/brf-tech/filex/backend/internal/newdoc"
 	"github.com/brf-tech/filex/backend/internal/notify"
+	"github.com/brf-tech/filex/backend/internal/collabora"
 	"github.com/brf-tech/filex/backend/internal/onlyoffice"
 	"github.com/brf-tech/filex/backend/internal/ops"
 	"github.com/brf-tech/filex/backend/internal/perm"
@@ -111,6 +112,7 @@ type Deps struct {
 	ThumbRefresh *thumb.Refresher
 	Share        *share.Service
 	OnlyOffice   *onlyoffice.Service
+	Collabora    *collabora.Service
 	Ops          *ops.Service
 	// Activity is the file activity log's writer and reader
 	// (internal/activity). Nil: the File activity page reads an empty log.
@@ -963,6 +965,12 @@ func BuildRouter(d *Deps) http.Handler {
 		// account may still sign in (onlyoffice mayDo).
 		d.OnlyOffice.AttachMultiTenant(d.Cfg.MultiTenant)
 	}
+	colH := handlers.NewCollabora(d.Collabora, d.Store, d.StorageResolver)
+	colH.AttachACL(d.ACL)
+	if d.Collabora != nil {
+		d.Collabora.AttachACL(d.ACL)
+		d.Collabora.AttachSync(protocolsync.New(d.Store, d.Index, d.Thumbs, writehook.OriginOnlyOffice).WithResolver(d.StorageResolver))
+	}
 	th := handlers.NewThumb(d.Store, d.Thumbs)
 	th.StorageResolver = d.StorageResolver
 	th.DirCache = dirCache
@@ -1446,6 +1454,12 @@ func BuildRouter(d *Deps) http.Handler {
 	// document's (OnlyOffice.fetchProbe); it no longer has a door of its own.
 	r.Get("/api/files/onlyoffice/fetch", ooh.Fetch)
 	r.Post("/api/files/onlyoffice/callback", ooh.Callback)
+
+	// ────── Collabora Online WOPI endpoints (signed access_token) ──────
+	r.Get("/wopi/files/{file_id}", colH.CheckFileInfo)
+	r.Post("/wopi/files/{file_id}", colH.Lock)
+	r.Get("/wopi/files/{file_id}/contents", colH.GetFile)
+	r.Post("/wopi/files/{file_id}/contents", colH.PutFile)
 
 	// ────── the reverse proxy's certificate questions ──────
 	// Answered to the proxy ITSELF only (handlers.TLSHooks): which names it
@@ -2178,6 +2192,7 @@ func BuildRouter(d *Deps) http.Handler {
 			// `write` gets the viewer, never the editor (OnlyOffice.Config).
 			r.Get("/onlyoffice/config", ooh.Config)
 			r.Post("/onlyoffice/config", ooh.Config)
+			r.Post("/collabora/config", colH.Config)
 			// After the editor's "Download failed": did the document server
 			// ask for this document, and what did filex answer? Read-only,
 			// for whoever may open the document (OnlyOffice.Diagnose, #80).

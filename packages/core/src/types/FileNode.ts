@@ -299,6 +299,8 @@ export interface Capabilities {
   ffmpeg?: boolean;
   ghostscript?: boolean;
   onlyoffice_url?: string | null;
+  collabora_url?: string | null;
+  office_provider?: 'onlyoffice' | 'collabora' | 'both';
   drawio_url?: string | null;
   max_chunk_mb?: number;
   upload_limit_mb?: number;
@@ -349,6 +351,7 @@ export interface Capabilities {
   public_url?: string;
   external?: {
     onlyoffice?: ExternalServiceStatus;
+    collabora?: ExternalServiceStatus;
     drawio?: ExternalServiceStatus;
     mermaid?: ExternalServiceStatus;
   };

@@ -53,6 +53,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/nfssrv"
 	"github.com/brf-tech/filex/backend/internal/notify"
 	"github.com/brf-tech/filex/backend/internal/officeengine"
+	"github.com/brf-tech/filex/backend/internal/collabora"
 	"github.com/brf-tech/filex/backend/internal/onlyoffice"
 	"github.com/brf-tech/filex/backend/internal/ops"
 	"github.com/brf-tech/filex/backend/internal/perm"
@@ -1710,6 +1711,7 @@ func New(ctx context.Context, cfg config.Config, embedFS embed.FS) (*Server, err
 		ThumbRefresh:             thumbRefresh,
 		Share:                    shareSvc,
 		OnlyOffice:               ooSvc,
+		Collabora:                collabora.NewService(store, cfg, resolver),
 		Ops:                      opsSvc,
 		Activity:                 fileActivity,
 		Doctor:                   newDoctorHandler(doctorCfg, dbDrv, sqlDB, store),
@@ -2066,6 +2068,7 @@ func applyExternalFromConfig(ctx context.Context, store db.Store, cfg config.Con
 	}
 	defaults := []defRow{
 		{name: "onlyoffice", url: cfg.ExternalServices.OnlyOffice.URL, secret: cfg.ExternalServices.OnlyOffice.JWTSecret, callback: cfg.ExternalServices.OnlyOffice.CallbackURL},
+		{name: "collabora", url: cfg.ExternalServices.Collabora.URL, secret: ""},
 		{name: "drawio", url: cfg.ExternalServices.Drawio.URL, secret: ""},
 	}
 	// The iframe converter (p2r3/convert) is gone since 0.48: conversion is

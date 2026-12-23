@@ -1124,7 +1124,14 @@
       "editorLang": "Editor language",
       "editorLangAuto": "Automatic - each person's filex language",
       "editorLangHint": "Automatic opens the ONLYOFFICE editor in the language each person uses filex in. Choose a language to open it in that one for everybody.",
-      "editorLangEnvHint": "{env} gave it its first value. A change here stands across restarts; filex settings reseed --external takes the environment's value again."
+      "editorLangEnvHint": "{env} gave it its first value. A change here stands across restarts; filex settings reseed --external takes the environment's value again.",
+      "wopiBaseUrl": "Public WOPI Base URL",
+      "wopiBaseUrlHint": "URL Collabora Online uses to reach filex's /wopi endpoints. Leave empty to use filex's public URL.",
+      "officeProvider": "Office editor provider",
+      "officeProviderHint": "Choose whether office files open in ONLYOFFICE, Collabora Online, or offer both per file.",
+      "providerOnlyOffice": "ONLYOFFICE",
+      "providerCollabora": "Collabora Online",
+      "providerBoth": "Both (per-file choice)"
     },
     "states": {
       "healthy": "Healthy",

@@ -49,6 +49,10 @@ interface Draft {
   internal_url: string;
   /** ONLYOFFICE's editor language: 'auto' or a code from the row's list. */
   editor_lang: string;
+  /** Collabora Online public WOPI base URL. */
+  wopi_base_url: string;
+  /** Active office provider: onlyoffice | collabora | both. */
+  provider: 'onlyoffice' | 'collabora' | 'both';
 }
 
 const drafts = reactive<Record<string, Draft>>({});
@@ -64,6 +68,8 @@ function ensureDraft(s: ExternalService): Draft {
       callback_url: s.callback_url ?? '',
       internal_url: s.internal_url ?? '',
       editor_lang: s.editor_lang ?? 'auto',
+      wopi_base_url: s.wopi_base_url ?? '',
+      provider: s.provider ?? 'onlyoffice',
     };
   }
   return drafts[s.id];
@@ -106,7 +112,12 @@ function urlError(v: string | null | undefined): string {
 
 /** Any box on the card that holds what is not an address. */
 function formInvalid(s: ExternalService, d: Draft): boolean {
-  return !!(urlError(d.url) || urlError(d.internal_url) || (callsBack(s) && urlError(d.callback_url)));
+  return !!(
+    urlError(d.url) ||
+    urlError(d.internal_url) ||
+    (callsBack(s) && urlError(d.callback_url)) ||
+    (s.id === 'collabora' && urlError(d.wopi_base_url))
+  );
 }
 
 async function save(s: ExternalService) {
@@ -121,6 +132,9 @@ async function save(s: ExternalService) {
       internal_url: d.internal_url,
       ...(callsBack(s) ? { callback_url: d.callback_url } : {}),
       ...(hasEditorLang(s) ? { editor_lang: d.editor_lang } : {}),
+      ...(s.id === 'collabora'
+        ? { wopi_base_url: d.wopi_base_url, provider: d.provider }
+        : {}),
     });
     d.jwt_secret = ''; // never echo back
     toast.success(t('external.savedOk'));
@@ -345,9 +359,16 @@ onMounted(load);
  */
 function serviceName(id: string): string {
   if (id === 'onlyoffice') return 'ONLYOFFICE';
+  if (id === 'collabora') return 'Collabora Online';
   if (id === 'drawio') return 'draw.io';
   return id;
 }
+
+const providerOptions = computed(() => [
+  { value: 'onlyoffice', label: t('external.fields.providerOnlyOffice') },
+  { value: 'collabora', label: t('external.fields.providerCollabora') },
+  { value: 'both', label: t('external.fields.providerBoth') },
+]);
 
 /**
  * The environment variable that pins a service (the server's
@@ -407,7 +428,12 @@ function envVarOf(id: string): string {
     <div v-if="ext.loading" class="card card-body text-center text-zinc-500"><Spinner /></div>
 
     <div v-else class="space-y-3">
-      <div v-for="s in ext.items" :key="s.id" class="card card-body space-y-3">
+      <div
+        v-for="s in ext.items"
+        :key="s.id"
+        class="card card-body space-y-3"
+        :data-testid="`external-card-${s.id}`"
+      >
         <div class="flex items-start justify-between gap-3">
           <div>
             <!-- ⚠ `capitalize` belongs to the service id alone. On the <h2> it
@@ -593,6 +619,7 @@ function envVarOf(id: string): string {
              stored: shown as set, and not taken here (the server refuses
              it, 409 external_secret_env_managed). -->
         <Input
+          v-if="s.id !== 'collabora'"
           v-model="ensureDraft(s).jwt_secret"
           type="password"
           :label="t('external.fields.jwtSecret')"
@@ -616,6 +643,24 @@ function envVarOf(id: string): string {
           monospace
           :placeholder="publicUrlDisplay"
           :hint="t('external.fields.callbackUrlHint')"
+        />
+        <Input
+          v-if="s.id === 'collabora'"
+          v-model="ensureDraft(s).wopi_base_url"
+          :label="t('external.fields.wopiBaseUrl')"
+          :error="urlError(ensureDraft(s).wopi_base_url) || undefined"
+          monospace
+          :placeholder="publicUrlDisplay"
+          :hint="t('external.fields.wopiBaseUrlHint')"
+          data-testid="external-wopi-base-url-collabora"
+        />
+        <Select
+          v-if="s.id === 'collabora'"
+          v-model="ensureDraft(s).provider"
+          :options="providerOptions"
+          :label="t('external.fields.officeProvider')"
+          :hint="t('external.fields.officeProviderHint')"
+          data-testid="external-office-provider"
         />
         <!-- The editor's language (GitHub Discussion #93): saved with the
              card; the server decides with it what every editor opens in. -->

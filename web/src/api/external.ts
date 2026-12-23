@@ -11,6 +11,10 @@ export interface ExternalServiceUpdate {
   internal_url?: string | null;
   /** ONLYOFFICE's editor language: 'auto' or one of the row's `editor_languages`. */
   editor_lang?: string;
+  /** Collabora Online public WOPI base URL (when behind a reverse proxy). */
+  wopi_base_url?: string | null;
+  /** Active office provider: onlyoffice | collabora | both. */
+  provider?: 'onlyoffice' | 'collabora' | 'both';
 }
 
 // Backend wire shape — Go struct without json tags, so fields land
@@ -43,6 +47,8 @@ interface BackendExternal {
   editor_lang_env_managed?: boolean;
   secret_env_managed?: boolean;
   secret_env_var?: string;
+  wopi_base_url?: string;
+  provider?: 'onlyoffice' | 'collabora' | 'both';
 }
 interface ListResponse {
   entries: BackendExternal[] | null;
@@ -54,7 +60,7 @@ interface ListResponse {
   public_url?: string;
 }
 
-const KNOWN_IDS: ReadonlyArray<ExternalService['id']> = ['onlyoffice', 'drawio'];
+const KNOWN_IDS: ReadonlyArray<ExternalService['id']> = ['onlyoffice', 'collabora', 'drawio'];
 
 function pickName(b: BackendExternal): string {
   return (b.Name ?? b.name ?? '').toLowerCase();
@@ -106,6 +112,12 @@ function toExternal(b: BackendExternal): ExternalService {
     callback_url: b.callback_url ?? '',
     internal_url: b.internal_url ?? '',
     server_url: b.server_url ?? '',
+    ...(name === 'collabora'
+      ? {
+          wopi_base_url: b.wopi_base_url ?? '',
+          provider: b.provider ?? 'onlyoffice',
+        }
+      : {}),
     // Only the ONLYOFFICE row carries these; absent, the card shows no field.
     ...(b.editor_languages
       ? {

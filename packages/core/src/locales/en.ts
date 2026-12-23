@@ -2435,6 +2435,8 @@ export const en: Record<string, string> = {
   'access.ui.name_or_email': 'Name or email',
   'access.ui.add': 'Add',
   'access.ui.role_for_new': 'Role for new person',
+  'viewer.office_provider_onlyoffice': 'ONLYOFFICE',
+  'viewer.office_provider_collabora': 'Collabora Online',
   'access.ui.no_account_for_this_email_what_next': 'No account for this email - what next?',
   'access.ui.user': 'User',
   'access.ui.viewer': 'Viewer',

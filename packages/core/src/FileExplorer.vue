@@ -2978,6 +2978,16 @@ const effectiveOnlyOfficeBase = computed<string | null>(() => {
   return capabilitiesData.value?.onlyoffice_url || null;
 });
 
+const effectiveCollaboraBase = computed<string | null>(() => {
+  const ext = capabilitiesData.value?.external?.collabora;
+  if (ext && !isExternalUsable(ext)) return null;
+  return capabilitiesData.value?.collabora_url || null;
+});
+
+const effectiveOfficeProvider = computed<'onlyoffice' | 'collabora' | 'both'>(() => {
+  return capabilitiesData.value?.office_provider || 'onlyoffice';
+});
+
 /**
  * Could this caller SET UP a missing optional service? The server's answer
  * (`caller_admin` — an administrator who can reach the instance settings;
@@ -14136,6 +14146,9 @@ function closeRecoveryKey() {
       :take-download="props.config.downloadFile ? previewTakesDownload : null /* #491 — the host's downloadFile */"
       :only-office-base="e2eActive || fxePreviewing || vaultPreviewing ? null : effectiveOnlyOfficeBase /* wiring:e2 — OO cannot open ciphertext */"
       :only-office-config-endpoint="effectiveOnlyOfficeConfigEndpoint"
+      :collabora-base="e2eActive || fxePreviewing || vaultPreviewing ? null : effectiveCollaboraBase"
+      :collabora-config-endpoint="effectiveCollaboraBase ? `${(props.config.apiBase || '').replace(/\/+$/, '')}/api/files/collabora/config` : null"
+      :office-provider="effectiveOfficeProvider"
       :can-configure="callerAdmin"
       :new-tab-enabled="!e2eActive && !fxePreviewing && !vaultPreviewing /* wiring:e2 — the standalone route pulls raw bytes */"
       :save-text-endpoint="e2eActive || fxePreviewing || vaultPreviewing ? null : api.endpoints.saveText || null /* wiring:e2 — a plaintext save would be a leak */"

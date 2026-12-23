@@ -108,6 +108,9 @@ const props = defineProps<{
   takeDownload?: ((path: string) => boolean) | null;
   onlyOfficeBase?: string | null;
   onlyOfficeConfigEndpoint?: string | null;
+  collaboraBase?: string | null;
+  collaboraConfigEndpoint?: string | null;
+  officeProvider?: 'onlyoffice' | 'collabora' | 'both' | null;
   /**
    * Could this person set up a missing service (`capabilities.caller_admin`)?
    * Only changes WHICH sentence a missing document server gets: an
@@ -633,7 +636,7 @@ const csvOfficeNote = computed(() => kind.value === 'office' && ext(props.file) 
  */
 const editNeeds = computed<'' | 'onlyoffice' | 'drawio'>(() => {
   const e = ext(props.file);
-  if ((isOfficeExt(e) || props.inOffice) && !props.onlyOfficeBase) return 'onlyoffice';
+  if ((isOfficeExt(e) || props.inOffice) && !props.onlyOfficeBase && !props.collaboraBase) return 'onlyoffice';
   if ((e === 'drawio' || e === 'dio') && !props.drawioUrl) return 'drawio';
   return '';
 });
@@ -1701,6 +1704,33 @@ async function officeConfigError(res: Response): Promise<string> {
   return t('viewer.office_failed');
 }
 
+const selectedOfficeProvider = ref<'onlyoffice' | 'collabora'>(
+  props.officeProvider === 'collabora' || (!props.onlyOfficeBase && props.collaboraBase)
+    ? 'collabora'
+    : 'onlyoffice',
+);
+
+const canSwitchOfficeProvider = computed(
+  () => props.officeProvider === 'both' && Boolean(props.onlyOfficeBase && props.collaboraBase),
+);
+
+async function switchOfficeProvider(next: 'onlyoffice' | 'collabora') {
+  if (selectedOfficeProvider.value === next) return;
+  selectedOfficeProvider.value = next;
+  officeGen += 1;
+  try {
+    officeEditor?.destroy?.();
+  } catch {
+    /* ignore */
+  }
+  officeEditor = null;
+  if (officeEl.value) officeEl.value.innerHTML = '';
+  officeError.value = null;
+  officeDiagnosis.value = null;
+  await nextTick();
+  await mountOnlyOfficeEditor();
+}
+
 async function mountOnlyOfficeEditor(): Promise<void> {
   officeError.value = null;
   officeDiagnosis.value = null;
@@ -1710,6 +1740,83 @@ async function mountOnlyOfficeEditor(): Promise<void> {
   officeKey = null;
   officeToken = null;
   if (!props.file || kind.value !== 'office') return;
+
+  const useCollabora =
+    Boolean(props.collaboraBase && props.collaboraConfigEndpoint) &&
+    (selectedOfficeProvider.value === 'collabora' || !props.onlyOfficeBase);
+
+  if (useCollabora) {
+    if (!officeEl.value) return;
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept-Language': localeTag(resolveLocale(props.locale)),
+      };
+      if (props.authHeaders) Object.assign(headers, await props.authHeaders());
+      const res = await fetch(props.collaboraConfigEndpoint!, {
+        method: 'POST',
+        headers,
+        credentials: props.authCredentials || 'same-origin',
+        body: JSON.stringify({
+          path: livePath.value || props.file.path,
+          mode: props.openMode || 'edit',
+        }),
+      });
+      if (!res.ok) {
+        officeError.value = await officeConfigError(res);
+        return;
+      }
+      const { actionUrl, accessToken, accessTokenTtl, wopiSrc } = (await res.json()) as {
+        actionUrl: string;
+        accessToken: string;
+        accessTokenTtl: number;
+        wopiSrc: string;
+      };
+      if (gen !== officeGen || !officeEl.value) return;
+
+      officeEl.value.innerHTML = '';
+      const frameName = `fe-wopi-frame-${gen}`;
+      const iframe = document.createElement('iframe');
+      iframe.name = frameName;
+      iframe.className = 'fe-preview__office-frame';
+      iframe.style.width = '100%';
+      iframe.style.height = '100%';
+      iframe.style.border = '0';
+      iframe.setAttribute('allowfullscreen', 'true');
+      officeEl.value.appendChild(iframe);
+
+      const sep = actionUrl.includes('?') ? '&' : '?';
+      const form = document.createElement('form');
+      form.method = 'POST';
+      form.action = `${actionUrl}${sep}WOPISrc=${encodeURIComponent(wopiSrc)}`;
+      form.target = frameName;
+      form.style.display = 'none';
+
+      const tokInput = document.createElement('input');
+      tokInput.type = 'hidden';
+      tokInput.name = 'access_token';
+      tokInput.value = accessToken;
+      form.appendChild(tokInput);
+
+      const ttlInput = document.createElement('input');
+      ttlInput.type = 'hidden';
+      ttlInput.name = 'access_token_ttl';
+      ttlInput.value = String(accessTokenTtl);
+      form.appendChild(ttlInput);
+
+      officeEl.value.appendChild(form);
+      form.submit();
+      try {
+        form.parentNode?.removeChild(form);
+      } catch {
+        /* ignore */
+      }
+    } catch (e: unknown) {
+      if (gen === officeGen) officeError.value = (e as Error)?.message || t('viewer.office_failed');
+    }
+    return;
+  }
+
   /* ⚠ BOTH halves. The standalone /files/edit route always handed over the
    * config ENDPOINT and left the base null when the capabilities probe said
    * the service was off — so this check, reading the endpoint alone, let the
@@ -1749,7 +1856,7 @@ async function mountOnlyOfficeEditor(): Promise<void> {
       }),
     });
     if (!res.ok) {
-      officeError.value = await officeConfigError(res);
+      if (gen === officeGen) officeError.value = await officeConfigError(res);
       return;
     }
     const { config, documentServerUrl, frame } = (await res.json()) as {
@@ -1809,6 +1916,7 @@ async function mountOnlyOfficeEditor(): Promise<void> {
     // copies excepted - it watches the person's file itself).
     docWatch.watch(props.open && props.api?.wsTicket ? livePath.value : null);
   } catch (err) {
+    if (gen !== officeGen) return;
     /* The document server's script did not load, or did not define its API:
        the server is configured but not answering. The detail is for the
        console, the sentence for the person. */
@@ -2930,6 +3038,26 @@ onBeforeUnmount(() => {
           </template>
 
           <template v-else-if="kind === 'office'">
+            <div v-if="canSwitchOfficeProvider" class="fe-preview__office-switch" data-testid="office-provider-switch">
+              <button
+                type="button"
+                class="fe-btn fe-btn--sm"
+                :class="{ 'fe-btn--primary': selectedOfficeProvider === 'onlyoffice' }"
+                data-testid="office-provider-onlyoffice"
+                @click="switchOfficeProvider('onlyoffice')"
+              >
+                {{ t('viewer.office_provider_onlyoffice') }}
+              </button>
+              <button
+                type="button"
+                class="fe-btn fe-btn--sm"
+                :class="{ 'fe-btn--primary': selectedOfficeProvider === 'collabora' }"
+                data-testid="office-provider-collabora"
+                @click="switchOfficeProvider('collabora')"
+              >
+                {{ t('viewer.office_provider_collabora') }}
+              </button>
+            </div>
             <div v-if="officeError" class="fe-preview__fallback" data-testid="office-fallback">
               <!-- eslint-disable-next-line vue/no-v-html -- static markup from lib/fileIcons -->
               <span class="fe-preview__fallback-icon" aria-hidden="true" v-html="tileHtml"></span>

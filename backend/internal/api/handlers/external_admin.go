@@ -25,6 +25,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/db"
 	"github.com/brf-tech/filex/backend/internal/external"
 	"github.com/brf-tech/filex/backend/internal/model"
+	"github.com/brf-tech/filex/backend/internal/collabora"
 	"github.com/brf-tech/filex/backend/internal/onlyoffice"
 	"github.com/brf-tech/filex/backend/internal/publicaddr"
 	"github.com/brf-tech/filex/backend/internal/srvtext"
@@ -202,6 +203,10 @@ func (h *ExternalAdmin) List(w http.ResponseWriter, r *http.Request) {
 				entry[k] = v
 			}
 		}
+		if row.Name == external.Collabora {
+			entry["wopi_base_url"] = external.WOPBaseURLFromOptions(row.OptionsJSON)
+			entry["provider"] = collabora.NormalizeProvider(external.ProviderFromOptions(row.OptionsJSON))
+		}
 		out = append(out, entry)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -226,6 +231,9 @@ type extPatchReq struct {
 	// filex language) or one of the languages List offers (editor_languages).
 	// Its own field for the same reason as CallbackURL. ONLYOFFICE only.
 	EditorLang *string `json:"editor_lang,omitempty"`
+	// WOPBaseURL and Provider are Collabora Online options.
+	WOPBaseURL *string `json:"wopi_base_url,omitempty"`
+	Provider   *string `json:"provider,omitempty"`
 }
 
 // editorLangFields is what the ONLYOFFICE row of List says about the editor's
@@ -285,7 +293,8 @@ func (h *ExternalAdmin) Update(w http.ResponseWriter, r *http.Request) {
 	// QA #38); the admin page checks the same rule (web lib/formCheck
 	// isHttpUrl) before it sends anything.
 	if !httpAddress(url) || (req.CallbackURL != nil && !httpAddress(*req.CallbackURL)) ||
-		(req.InternalURL != nil && !httpAddress(*req.InternalURL)) {
+		(req.InternalURL != nil && !httpAddress(*req.InternalURL)) ||
+		(req.WOPBaseURL != nil && !httpAddress(*req.WOPBaseURL)) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":   "url_invalid",
 			"message": srvtext.Text(langOf(r), "server.external.url_invalid", nil),
@@ -302,6 +311,22 @@ func (h *ExternalAdmin) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.InternalURL != nil {
 		merged, err := external.WithInternalURL(options, *req.InternalURL)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		options = merged
+	}
+	if req.WOPBaseURL != nil {
+		merged, err := external.WithWOPBaseURL(options, *req.WOPBaseURL)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		options = merged
+	}
+	if req.Provider != nil {
+		merged, err := external.WithProvider(options, collabora.NormalizeProvider(*req.Provider))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return

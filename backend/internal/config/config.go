@@ -947,7 +947,17 @@ type HeaderProxyConfig struct {
 // ExtServices — plug-and-play.
 type ExtServices struct {
 	OnlyOffice OnlyOfficeConfig `yaml:"onlyoffice"`
+	Collabora  CollaboraConfig  `yaml:"collabora"`
 	Drawio     DrawioConfig     `yaml:"drawio"`
+}
+
+// CollaboraConfig — Collabora Online (CODE) WOPI integration.
+type CollaboraConfig struct {
+	Enabled     bool   `yaml:"enabled"`
+	URL         string `yaml:"url"`
+	InternalURL string `yaml:"internal_url"`
+	WOPBaseURL  string `yaml:"wopi_base_url"`
+	Provider    string `yaml:"provider"`
 }
 
 // OnlyOfficeConfig — Document Server URL + JWT secret.
@@ -1875,6 +1885,21 @@ func applyEnv(c *Config) {
 	}
 	if v := os.Getenv("FILEX_DRAWIO_INTERNAL_URL"); strings.TrimSpace(v) != "" {
 		c.ExternalServices.Drawio.InternalURL = envServiceURL("FILEX_DRAWIO_INTERNAL_URL", v)
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_COLLABORA_ENABLED")); v != "" {
+		c.ExternalServices.Collabora.Enabled = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_COLLABORA_URL")); v != "" {
+		c.ExternalServices.Collabora.URL = envServiceURL("FILEX_COLLABORA_URL", v)
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_COLLABORA_INTERNAL_URL")); v != "" {
+		c.ExternalServices.Collabora.InternalURL = envServiceURL("FILEX_COLLABORA_INTERNAL_URL", v)
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_COLLABORA_WOPI_BASE_URL")); v != "" {
+		c.ExternalServices.Collabora.WOPBaseURL = envServiceURL("FILEX_COLLABORA_WOPI_BASE_URL", v)
+	}
+	if v := strings.TrimSpace(os.Getenv("FILEX_OFFICE_PROVIDER")); v != "" {
+		c.ExternalServices.Collabora.Provider = strings.ToLower(v)
 	}
 	if v := os.Getenv("FILEX_SYNC_INTERVAL"); v != "" {
 		if d, err := time.ParseDuration(v); err == nil {

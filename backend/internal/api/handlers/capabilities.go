@@ -15,6 +15,7 @@ import (
 	"github.com/brf-tech/filex/backend/internal/drafts"
 	"github.com/brf-tech/filex/backend/internal/e2e"
 	"github.com/brf-tech/filex/backend/internal/e2epolicy"
+	"github.com/brf-tech/filex/backend/internal/external"
 	"github.com/brf-tech/filex/backend/internal/model"
 	"github.com/brf-tech/filex/backend/internal/newdoc"
 	"github.com/brf-tech/filex/backend/internal/share"
@@ -139,14 +140,28 @@ func (h *Capabilities) Get(w http.ResponseWriter, r *http.Request) {
 			}
 			return c.MaxUploadSize / mb
 		}(),
-		"onlyoffice_url": "",
-		"drawio_url":     "",
+		"onlyoffice_url":  "",
+		"collabora_url":   "",
+		"office_provider": "onlyoffice",
+		"drawio_url":      "",
 	}
 	if c.ChunkSize > 0 {
 		flat["max_chunk_mb"] = c.ChunkSize / mb
 	}
 	if oo, ok := c.External["onlyoffice"]; ok && oo.Enabled {
 		flat["onlyoffice_url"] = oo.URL
+	}
+	if co, ok := c.External["collabora"]; ok && co.Enabled {
+		flat["collabora_url"] = co.URL
+	}
+	if h.Store != nil {
+		if row, err := h.Store.GetExternalService(r.Context(), "collabora"); err == nil && row != nil {
+			if p := external.ProviderFromOptions(row.OptionsJSON); p != "" {
+				flat["office_provider"] = p
+			} else if row.Enabled && flat["onlyoffice_url"] == "" {
+				flat["office_provider"] = "collabora"
+			}
+		}
 	}
 	if dr, ok := c.External["drawio"]; ok && dr.Enabled {
 		flat["drawio_url"] = dr.URL

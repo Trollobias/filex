@@ -63,6 +63,7 @@ import (
 // Known service names. These are the rows server.seedExternalDefaults creates.
 const (
 	OnlyOffice = "onlyoffice"
+	Collabora  = "collabora"
 	Drawio     = "drawio"
 )
 
@@ -179,6 +180,27 @@ func WithEditorLang(optionsJSON, lang string) (string, error) {
 		lang = ""
 	}
 	return withOption(optionsJSON, OptionKeyEditorLang, lang)
+}
+
+const (
+	OptionKeyWOPBaseURL     = "wopi_base_url"
+	OptionKeyOfficeProvider = "provider"
+)
+
+func WOPBaseURLFromOptions(optionsJSON string) string {
+	return strings.TrimRight(optionString(optionsJSON, OptionKeyWOPBaseURL), "/")
+}
+
+func WithWOPBaseURL(optionsJSON, rawURL string) (string, error) {
+	return withOption(optionsJSON, OptionKeyWOPBaseURL, strings.TrimRight(strings.TrimSpace(rawURL), "/"))
+}
+
+func ProviderFromOptions(optionsJSON string) string {
+	return optionString(optionsJSON, OptionKeyOfficeProvider)
+}
+
+func WithProvider(optionsJSON, provider string) (string, error) {
+	return withOption(optionsJSON, OptionKeyOfficeProvider, strings.ToLower(strings.TrimSpace(provider)))
 }
 
 // optionString is one string option out of a row's options blob, trimmed.

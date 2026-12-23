@@ -572,13 +572,15 @@ export interface ExternalAdvisory {
 }
 
 export interface ExternalService {
-  id: 'onlyoffice' | 'drawio';
+  id: 'onlyoffice' | 'collabora' | 'drawio';
   url: string | null;
   jwt_secret_set: boolean;
   enabled: boolean;
   last_checked_at: string | null;
   last_state: 'healthy' | 'configured-unreachable' | 'disabled' | 'unconfigured';
   last_error: string | null;
+  wopi_base_url?: string;
+  provider?: 'onlyoffice' | 'collabora' | 'both';
   // True when env/YAML pins this service. Its row is re-asserted from the
   // environment at every boot, so an edit made here applies live but does not
   // survive a restart — the card says so rather than letting the operator find

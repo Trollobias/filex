@@ -73,6 +73,8 @@ function authHeaders(): Record<string, string> {
 // standalone editor route needs its own copy because it doesn't host
 // the explorer's capability store.
 const onlyOfficeBase = ref<string | null>(null);
+const collaboraBase = ref<string | null>(null);
+const officeProvider = ref<'onlyoffice' | 'collabora' | 'both'>('onlyoffice');
 const drawioUrl = ref<string | null>(null);
 /* Could this person set up a missing service? Only picks which sentence a
  * missing document server gets (PreviewModal `canConfigure`). */
@@ -98,12 +100,15 @@ async function loadCapabilities(): Promise<void> {
     if (!res.ok) return;
     const caps = (await res.json()) as {
       onlyoffice_url?: string;
+      collabora_url?: string;
+      office_provider?: 'onlyoffice' | 'collabora' | 'both';
       drawio_url?: string;
       caller_admin?: boolean;
       edit_kinds?: EditKinds;
       limits?: ServerLimits;
       external?: {
         onlyoffice?: ExternalServiceStatus;
+        collabora?: ExternalServiceStatus;
         drawio?: ExternalServiceStatus;
       };
     };
@@ -113,6 +118,12 @@ async function loadCapabilities(): Promise<void> {
     takeServerRules(caps);
     if (caps.external?.onlyoffice && isExternalUsable(caps.external.onlyoffice)) {
       onlyOfficeBase.value = caps.onlyoffice_url || null;
+    }
+    if (caps.external?.collabora && isExternalUsable(caps.external.collabora)) {
+      collaboraBase.value = caps.collabora_url || null;
+    }
+    if (caps.office_provider) {
+      officeProvider.value = caps.office_provider;
     }
     if (caps.external?.drawio && isExternalUsable(caps.external.drawio)) {
       drawioUrl.value = caps.drawio_url || null;
@@ -345,6 +356,9 @@ onMounted(() => {
       :download-url="downloadUrl"
       :only-office-base="onlyOfficeBase"
       :only-office-config-endpoint="api('/api/files/onlyoffice/config')"
+      :collabora-base="collaboraBase"
+      :collabora-config-endpoint="collaboraBase ? api('/api/files/collabora/config') : null"
+      :office-provider="officeProvider"
       :can-configure="callerAdmin"
       :user-name="userName"
       :drawio-url="drawioUrl"
